@@ -55,6 +55,7 @@ public:
 
 private:
     void slowStep(double dt, const ControlState& c);
+    static MechanicsConfig governedMech(const EngineConfig& cfg);
 
     EngineConfig cfg_;
     Firebox firebox_;
@@ -77,6 +78,9 @@ private:
     double torque_ = 0, indicatedP_ = 0, fuelP_ = 0, steamP_ = 0, steamFlowS_ = 0, elecS_ = 0;
     double totalExhaust_ = 0, totalSafety_ = 0, totalWhistle_ = 0, totalDrain_ = 0, totalBurnt_ = 0, totalWater_ = 0;
     bool overspeedTrip_ = false;
+    // bearings / running gear
+    double bearingT_ = 0, speedRatio_ = 0;
+    bool bearingTrip_ = false;
     int lastReset_ = 0;
     bool firstStep_ = true;
 };

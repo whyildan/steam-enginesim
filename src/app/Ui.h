@@ -34,7 +34,9 @@ private:
     Simulator& sim_;
     AudioDevice& audio_;
     EngineConfig cfg_;
-    EngineConfig editCfg_;
+    EngineConfig editCfg_;   // the user's edits (before scaleHardware)
+    EngineConfig refCfg_;    // design the edits started from (the preset)
+    bool autoAlternator_ = true;
     ControlState ctl_;
     SoundMix mix_;
     Snapshot snap_;

@@ -27,6 +27,18 @@ This list maps the papers and classical sources behind the simulator to the code
 | Willans line / steam rate per kWh as the figure of merit of steam engines | Bench outputs: steam kg/kWh and coal kg/kWh | `src/physics/Bench.cpp` |
 | Heat-exchanger ε-NTU method (counter-flow) | Flue convection and superheater heat transfer | `src/physics/Firebox.cpp` |
 
+## Engine speed, lubrication and sizing
+
+| Source | Used for | Code |
+|---|---|---|
+| P. W. Willans, "Economy Trials of a Non-Condensing Steam-Engine: Simple, Compound and Triple", *Minutes of Proceedings of the ICE* 81 (1885); Watt medal 1888 — https://gracesguide.co.uk/P._W._Willans | Central-valve high-speed engines tested at ~400 rpm; Willans sets ran at 350–500 rpm driving dynamos | `Presets::highSpeed` |
+| Belliss & Morcom forced (pressure) lubrication, A. C. Pain, c. 1890–1892 — https://en.wikipedia.org/wiki/Belliss_and_Morcom ; Science Museum object co8625812 — https://collection.sciencemuseumgroup.org.uk/objects/co8625812/high-speed-engine-with-forced-lubrication | Oil pump feeding every bearing cured the knock of reversing loads in double-acting engines and allowed 400–600 rpm, coupled directly to the dynamo | `Lubrication::Forced`, `EngineConfig::rpmLimit` |
+| Belliss & Morcom engine, John Bland's timberyard, Museum Wales — https://museum.wales/collections/online/object/069875ed-1c14-3765-85d8-8c280fcfca8a | Twin engine at 100 psi and 428 rpm; before ~1890 few engines exceeded 120 rpm (vibration, lubrication) | `EngineConfig::rpmLimit` (drip/sight-feed 160 rpm) |
+| "High-speed steam engine", Wikipedia — https://en.wikipedia.org/wiki/High-speed_steam_engine | Enclosed, short-stroke engines direct-coupled to generators | `Presets::highSpeed`, `setEngineRpm` |
+| Mean piston speed 2·L·N; period practice ~200–900 ft/min (1–4.5 m/s) for stationary and mill engines — https://en.wikipedia.org/wiki/Mean_piston_speed ; *Scientific American*, "Piston Speed and Steam Engine Economy" | Piston-speed limit (4.5 m/s drip, 6 m/s forced) and bearing heating above it | `EngineConfig::pistonSpeedLimit`, `Engine::slowStep` |
+| Design rule: steam-port area ∝ piston area × piston speed (port velocity ~30–40 m/s) | Valve ports, stop valve and exhaust pipe re-sized with bore, stroke and speed | `scaleHardware` |
+| Equal inertia constant H = ½Jω²/S for machines of one type | Flywheel and alternator rotor re-sized with speed and rating | `scaleHardware` |
+
 ## Alternator and electrical system
 
 | Source | Used for | Code |

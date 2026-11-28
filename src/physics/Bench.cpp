@@ -33,6 +33,28 @@ double steadyCoal(const FireboxConfig& fc, double heatNeed, double waterT, doubl
 }
 } // namespace
 
+Bottleneck liveBottleneck(const Snapshot& s) {
+    const double target = s.safetySetAbs - 0.4e5;
+    const bool wideOpen = s.governorThrottle > 0.97 && s.controls.regulator > 0.98;
+    if (s.bearingTrip)
+        return {"Hot bearing: engine stopped", "Slow the engine down, or fit forced lubrication; reset once it cools", true};
+    if (s.overspeedTrip)
+        return {"Overspeed trip", "Load was lost with the governor out; reset the trip", true};
+    if (s.speedRatio > 1.0)
+        return {"Running gear: too fast for its lubrication", "Shorter stroke, lower rpm or forced lubrication", true};
+    if (s.breakerClosed && s.genCurrentPu > 1.0)
+        return {"Alternator rating (over-current)", "Fit a bigger alternator or shed load", true};
+    if (s.level < s.crownLevel + 0.08 && s.feedValveActual > 0.98)
+        return {"Feed pump cannot keep the water up", "Bigger feed pump / more boilers", true};
+    if (wideOpen && s.pChest < 0.8 * s.pBoiler)
+        return {"Steam pipe / stop valve throttling", "The engine draws more steam than the pipe passes", true};
+    if (s.firingActual > 0.97 && s.pBoiler < target - 0.3e5)
+        return {"Boiler: furnace flat out, pressure falling", "More firing capacity (boilers in battery)", true};
+    if (wideOpen && s.breakerClosed && s.genFreq < 49.5)
+        return {"Engine: governor wide open, speed sagging", "Longer cut-off, bigger cylinders or higher pressure", true};
+    return {"None: governor has reserve", "", false};
+}
+
 BenchResult runBench(const EngineConfig& cfgIn, const BenchOptions& opt) {
     // start with the boiler at the automatic fireman's target pressure
     EngineConfig cfg = cfgIn;

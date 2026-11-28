@@ -27,6 +27,12 @@ double Mechanics::governorMidSpeed(double governorSet) const {
     return W / cfg_.governorRatio * (0.9 + 0.2 * clampd(governorSet, 0.0, 1.0));
 }
 
+double Mechanics::ratioForSpeed(const MechanicsConfig& cfg, double omega) {
+    const double phi = 0.5 * (cfg.phiOpen + cfg.phiClosed);
+    const double W = std::sqrt(kG / (cfg.governorArm * std::cos(phi)));
+    return W / std::max(omega, 1e-3);
+}
+
 void Mechanics::step(double dt, const MechanicsInputs& in) {
     const double fric = cfg_.frictionTorque * std::tanh(omega_ / 0.05) + cfg_.viscous * omega_;
     frictionPower_ = fric * omega_;

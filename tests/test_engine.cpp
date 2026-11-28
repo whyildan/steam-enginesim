@@ -161,3 +161,66 @@ TEST_CASE("Feedwater heater warms the feed") {
     MESSAGE("feed temperature " << s.feedTemp - 273.15 << " C");
     CHECK(s.feedTemp > 273.15 + 60.0);
 }
+
+TEST_CASE("Governor is geared for the rated engine speed at any belt ratio") {
+    for (double rpm : {40.0, 77.3, 150.0, 500.0}) {
+        EngineConfig cfg = Presets::basic();
+        setEngineRpm(cfg, rpm, false);
+        Engine e(cfg);
+        const double mid = e.mechanics().governorMidSpeed(0.5) * 60.0 / kTwoPi;
+        CHECK(mid == doctest::Approx(cfg.ratedEngineRpm()).epsilon(0.001));
+    }
+    EngineConfig d = Presets::basic();
+    setEngineRpm(d, 500.0, true);
+    CHECK(d.alternator.polePairs == 6);
+    CHECK(d.ratedEngineRpm() == doctest::Approx(500.0));
+}
+
+TEST_CASE("Scaling a preset is the identity and grows the hardware with the engine") {
+    const EngineConfig ref = Presets::basic();
+    const EngineConfig same = scaleHardware(ref, ref, false);
+    CHECK(same.regulatorArea == doctest::Approx(ref.regulatorArea));
+    CHECK(same.hp.valve.portWidth == doctest::Approx(ref.hp.valve.portWidth));
+    CHECK(same.mech.flywheelInertia == doctest::Approx(ref.mech.flywheelInertia));
+
+    EngineConfig big = ref;
+    big.hp.bore = 2.0 * ref.hp.bore;
+    big.lp = big.hp;
+    big.firebox.maxFiringRate = 4.0 * ref.firebox.maxFiringRate;
+    const EngineConfig sc = scaleHardware(ref, big, true);
+    const double portRatio = sc.hp.valve.portLength * sc.hp.valve.portWidth /
+                             (ref.hp.valve.portLength * ref.hp.valve.portWidth);
+    CHECK(portRatio == doctest::Approx(2.0).epsilon(0.01));            // follows the bore (same speed)
+    CHECK(sc.regulatorArea == doctest::Approx(4.0 * ref.regulatorArea)); // follows the swept volume
+    CHECK(sc.boilerCount == 4);
+    CHECK(sc.alternator.ratedKVA == doctest::Approx(4.0 * ref.alternator.ratedKVA));
+}
+
+TEST_CASE("High-speed set runs at 500 rpm, 50 Hz, on load") {
+    const EngineConfig cfg = Presets::highSpeed();
+    BenchOptions opt;
+    opt.demandKw = 90.0;
+    opt.seconds = 90.0;
+    opt.window = 15.0;
+    const BenchResult r = runBench(cfg, opt);
+    MESSAGE("high-speed: " << r.kWe << " kWe  " << r.freq << " Hz  steam " << r.steamRate << " kg/kWh  coal "
+            << r.coalRate << " kg/kWh");
+    CHECK_FALSE(r.tripped);
+    CHECK(r.kWe == doctest::Approx(90.0).epsilon(0.1));
+    CHECK(r.freqMin > 48.5);
+    CHECK(r.freq < 51.5);
+}
+
+TEST_CASE("A long-stroke engine driven at 500 rpm runs its bearings hot") {
+    const EngineConfig ref = Presets::basic();   // 0.9 m stroke, drip lubrication
+    EngineConfig fast = ref;
+    setEngineRpm(fast, 500.0, false);
+    Engine e(scaleHardware(ref, fast, true));    // pipes and ports sized for the speed
+    ControlState c = plantControls();
+    run(e, c, 60.0);
+    Snapshot s;
+    e.fillSnapshot(s);
+    MESSAGE("rpm " << s.rpm << "  piston " << s.pistonSpeed << " m/s  bearing " << s.bearingTemp - 273.15 << " C");
+    CHECK(s.bearingTrip);
+    CHECK(s.effectiveRegulator == doctest::Approx(0.0));
+}

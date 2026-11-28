@@ -4,6 +4,7 @@
 // breaker closed on a fixed electrical demand, then reports the economics.
 
 #include "physics/EngineConfig.h"
+#include "physics/EngineSnapshot.h"
 
 #include <string>
 
@@ -35,6 +36,14 @@ struct BenchOptions {
     double window = 30.0;          // averaging window at the end
     double dt = 1.0 / 48000.0;
 };
+
+// What is holding the plant back right now, judged from a live snapshot.
+struct Bottleneck {
+    const char* what;   // short label
+    const char* hint;   // what to change
+    bool limiting;      // false = running with reserve
+};
+Bottleneck liveBottleneck(const Snapshot& s);
 
 BenchResult runBench(const EngineConfig& cfg, const BenchOptions& opt);
 // Highest demand the plant can carry continuously (boiler holds pressure, f >= 48.5 Hz, no trip).

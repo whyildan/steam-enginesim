@@ -42,6 +42,8 @@ public:
     double inertia() const { return cfg_.flywheelInertia + extraInertia_; }
     // Speed at which the governor sits mid-band for the given trim [rad/s].
     double governorMidSpeed(double governorSet) const;
+    // Spindle gearing that puts the governor mid-band at `omega` (trim 0.5).
+    static double ratioForSpeed(const MechanicsConfig& cfg, double omega);
     const MechanicsConfig& config() const { return cfg_; }
 
 private:

@@ -542,7 +542,8 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
     const float cylA0 = crankX + Lrod - rc + pistonRod - 0.11f;
     const float cylA1 = crankX + Lrod + rc + pistonRod + 0.11f;
     const float rNear = compound ? 0.40f : 0.32f;
-    const float fwR = 2.6f;
+    // flywheel drawn to the inertia fitted (J ~ m r^2, rim mass ~ r^3 -> r ~ J^(1/5))
+    const float fwR = std::clamp(2.6f * std::pow(static_cast<float>(cfg.mech.flywheelInertia / 8.0e4), 0.2f), 0.9f, 2.8f);
     float lastCylEnd = cylA1;
 
     // engine bed (masonry) and the alternator plinth
@@ -669,9 +670,23 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         callouts_.push_back({8, cx0 + 1.0f, cy1, cx0 + 1.0f, -0.35f});
     }
 
-    // ===== alternator (belt driven) and switchboard ===========================
+    // ===== alternator (belt driven or direct-coupled) and switchboard ===========
     const float pulX = 22.2f, pulY = 1.25f, pulR = 0.42f;
-    {
+    if (cfg.directCoupled()) {
+        // alternator on the crankshaft: drawn displaced along a chain-dotted
+        // centre line (drawing convention for "same shaft, shown elsewhere")
+        const ImVec2 a0 = xf.P(pulX - 3.2f, pulY), a1 = xf.P(pulX - pulR - 0.1f, pulY);
+        for (float x = a0.x; x < a1.x; x += 22.0f) {
+            dl->AddLine(ImVec2(x, a0.y), ImVec2(std::min(x + 12.0f, a1.x), a0.y), kInkSoft, 1.2f);
+            if (x + 17.0f < a1.x) dl->AddCircleFilled(ImVec2(x + 17.0f, a0.y), 1.3f, kInkSoft, 6);
+        }
+        const float fs = std::clamp(xf.s * 0.32f, 8.0f, ImGui::GetFontSize());
+        for (int i = 0; i < 2; ++i) {
+            const char* t = i == 0 ? "ON CRANKSHAFT" : "(DIRECT)";
+            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+            text(dl, ImVec2(a1.x - 6.0f - ts.x, a0.y - (2 - i) * (fs + 2.0f) - 3.0f), t, kInkSoft, fs);
+        }
+    } else {
         // open belt: tangent lines from the flywheel rim to the pulley
         const float dx = pulX - crankX, dy = pulY - crankY;
         const float d = std::hypot(dx, dy), base = std::atan2(dy, dx);
@@ -776,7 +791,10 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     char rows[13][96];
     int n = 0;
     auto add = [&](const char* fmt, auto... args) { std::snprintf(rows[n], sizeof rows[n], fmt, args...); ++n; };
-    add(" 1  Lancashire boiler   %.1f bar, %.0f C", (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
+    if (cfg.boilerCount > 1)
+        add(" 1  %d boilers (battery) %.1f bar, %.0f C", cfg.boilerCount, (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
+    else
+        add(" 1  Lancashire boiler   %.1f bar, %.0f C", (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
     add(" 2  Furnace             %.0f C, %.0f kg/h coal", s.gasTemp - 273.15, s.burnRate * 3600.0);
     if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
     add(" 4  Stop valve/governor %.0f %% open", s.effectiveRegulator * 100.0);
@@ -786,7 +804,7 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     } else {
         add(" 5  %s  cut-off %.0f %%", s.layout == Layout::Twin ? "Twin cylinders  " : "Cylinder        ", s.cutoff * 100.0);
     }
-    add(" 7  Flywheel            %.1f rpm", s.rpm);
+    add(" 7  Flywheel            %.1f rpm, piston %.1f m/s", s.rpm, s.pistonSpeed);
     if (s.condensing) add(" 8  Condenser           %.2f bar abs", s.pCondenser / 1e5);
     else add(" 8  Exhaust to air      %.2f bar abs", s.pExhaust / 1e5);
     if (cfg.feedHeater.enabled) add(" 9  Feed heater         feed %.0f C", s.feedTemp - 273.15);
@@ -814,8 +832,12 @@ void EngineView::drawTitleBlock(ImDrawList* dl, const Xf& xf, const Snapshot& s,
     dl->AddLine(ImVec2(lo.x, lo.y + h), ImVec2(hi.x, lo.y + h), kInk, 1.0f);
     dl->AddLine(ImVec2(lo.x, lo.y + 2 * h), ImVec2(hi.x, lo.y + 2 * h), kInk, 1.0f);
     text(dl, ImVec2(lo.x + 6, lo.y + (h - fs) * 0.5f), "POWER HOUSE - SECTION", kInk, fs);
-    text(dl, ImVec2(lo.x + 6, lo.y + h + (h - fs) * 0.5f), layoutName(cfg.layout), kInk, fs);
     char buf[96];
+    const char* shortLayout = cfg.layout == Layout::TandemCompound ? "Tandem compound"
+                              : (cfg.layout == Layout::Twin ? "Twin cylinder" : "Single cylinder");
+    std::snprintf(buf, sizeof buf, "%s, %.0f rpm%s", shortLayout, cfg.ratedEngineRpm(),
+                  cfg.directCoupled() ? ", direct" : ", belt");
+    text(dl, ImVec2(lo.x + 6, lo.y + h + (h - fs) * 0.5f), buf, kInk, fs);
     std::snprintf(buf, sizeof buf, "t = %.0f s    %.2f kWh", s.time, s.energyKWh);
     text(dl, ImVec2(lo.x + 6, lo.y + 2 * h + (h - fs) * 0.5f), buf, kInkSoft, fs);
 }

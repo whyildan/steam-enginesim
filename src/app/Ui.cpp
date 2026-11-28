@@ -3,6 +3,7 @@
 #include "audio/AudioDevice.h"
 #include "audio/Scenario.h"
 #include "core/Constants.h"
+#include "physics/Bench.h"
 
 #include <imgui.h>
 
@@ -30,14 +31,17 @@ void helpMarker(const char* text) {
 }
 
 const char* kPresetNames[] = {"Basic: single cylinder", "Improved: twin + superheater + feed heater",
-                              "Best: compound + superheater + condenser"};
+                              "Best: compound + superheater + condenser", "High-speed: 500 rpm enclosed compound"};
+constexpr int kPresetCount = 4;
 } // namespace
 
 Ui::Ui(Simulator& sim, AudioDevice& audio, const EngineConfig& cfg, bool demo)
-    : sim_(sim), audio_(audio), cfg_(cfg), editCfg_(cfg), demo_(demo) {
+    : sim_(sim), audio_(audio), cfg_(cfg), editCfg_(cfg), refCfg_(cfg), demo_(demo) {
     mix_ = sim_.mix();
     scope_.assign(4096, 0.0f);
-    presetIdx_ = cfg.layout == Layout::TandemCompound ? 2 : (cfg.layout == Layout::Twin ? 1 : 0);
+    const auto& names = Presets::names();
+    for (int i = 0; i < static_cast<int>(names.size()) && i < kPresetCount; ++i)
+        if (names[i] == cfg.key) presetIdx_ = i;
     applyControls();
 }
 
@@ -49,7 +53,6 @@ void Ui::applyControls() {
 
 void Ui::applyConfig(const EngineConfig& cfg) {
     cfg_ = cfg;
-    editCfg_ = cfg;
     // command counters restart with the new plant
     ctl_.breakerClose = ctl_.breakerOpen = ctl_.resetTrips = 0;
     sim_.requestEngine(cfg_);
@@ -67,7 +70,9 @@ void Ui::loadPreset(int idx) {
     ctl_ = ControlState{};
     ctl_.autoFire = keep.autoFire;
     ctl_.autoFeed = keep.autoFeed;
-    applyConfig(idx == 0 ? Presets::basic() : (idx == 1 ? Presets::improved() : Presets::best()));
+    const EngineConfig p = Presets::byName(Presets::names()[std::clamp(idx, 0, kPresetCount - 1)]);
+    refCfg_ = editCfg_ = p;
+    applyConfig(p);
 }
 
 void Ui::pollData() {
@@ -183,7 +188,7 @@ void Ui::frame(float dt) {
 void Ui::controlsPanel() {
     int idx = presetIdx_;
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::Combo("##preset", &idx, kPresetNames, 3)) loadPreset(idx);
+    if (ImGui::Combo("##preset", &idx, kPresetNames, kPresetCount)) loadPreset(idx);
     if (ImGui::Button("Reset plant", ImVec2(-1, 0))) applyConfig(cfg_);
     if (ImGui::Checkbox("Scripted demo run", &demo_) && demo_) applyConfig(cfg_);
     helpMarker("Start-up, close the breaker, take load in steps, start a motor, overload until the protection "
@@ -228,6 +233,12 @@ void Ui::controlsPanel() {
                "the frequency back to 50 Hz.");
     ImGui::Text("  governor mid-band %.1f rpm = %.1f Hz", snap_.governorMidRpm,
                 snap_.governorMidRpm / 60.0 * cfg_.alternator.beltRatio * cfg_.alternator.polePairs);
+    {
+        const bool over = snap_.speedRatio > 1.0;
+        ImGui::TextColored(over ? ImVec4(1, 0.45f, 0.3f, 1) : ImVec4(0.7f, 0.7f, 0.7f, 1),
+                           "  piston %.1f m/s (limit %.1f)  bearings %.0f C", snap_.pistonSpeed,
+                           snap_.pistonSpeedLimit, snap_.bearingTemp - 273.15);
+    }
     ImGui::Button("Whistle (hold / Space)", ImVec2(-1, 0));
     const bool btn = ImGui::IsItemActive();
     const bool space = ImGui::IsKeyDown(ImGuiKey_Space) && !ImGui::GetIO().WantTextInput;
@@ -293,17 +304,37 @@ void Ui::setupPanel() {
     ImGui::Checkbox("Feedwater heater", &c.feedHeater.enabled);
     if (c.feedHeater.enabled) { ImGui::SameLine(); ImGui::SetNextItemWidth(120); float e = static_cast<float>(c.feedHeater.effectiveness); if (ImGui::SliderFloat("eff.", &e, 0.2f, 0.95f)) c.feedHeater.effectiveness = e; }
 
-    ImGui::SeparatorText("Alternator");
-    double kva = c.alternator.ratedKVA;
-    inD("Rating (kVA)", kva, 10, "%.0f");
-    c.alternator.ratedKVA = std::clamp(kva, 20.0, 2000.0);
-    int poles = c.alternator.polePairs;
-    ImGui::SetNextItemWidth(130);
-    if (ImGui::InputInt("Pole pairs", &poles)) c.alternator.polePairs = std::clamp(poles, 1, 12);
-    double belt = c.alternator.beltRatio;
-    inD("Belt ratio", belt, 0.1, "%.2f");
-    c.alternator.beltRatio = std::clamp(belt, 1.0, 60.0);
-    ImGui::TextDisabled("  50 Hz needs %.1f rpm at the engine", 50.0 * 60.0 / c.alternator.polePairs / c.alternator.beltRatio);
+    ImGui::SeparatorText("Engine speed & drive");
+    {
+        bool direct = c.directCoupled();
+        const double rpm0 = c.ratedEngineRpm();
+        if (ImGui::Checkbox("Direct-coupled (no belt)", &direct)) setEngineRpm(c, rpm0, direct);
+        helpMarker("Belt drive: the belt ratio is chosen for the engine speed. Direct-coupled: the alternator sits on "
+                   "the crankshaft and needs as many poles as 50 Hz takes at that speed (500 rpm -> 12 poles), "
+                   "as on the high-speed sets of the 1890s.");
+        int poles = c.alternator.polePairs;
+        if (!direct) {
+            double rpm = rpm0;
+            inD("Engine rpm at 50 Hz", rpm, 5, "%.1f");
+            if (std::abs(rpm - rpm0) > 1e-9) setEngineRpm(c, rpm, false);
+            ImGui::SetNextItemWidth(130);
+            if (ImGui::InputInt("Pole pairs", &poles)) {
+                c.alternator.polePairs = std::clamp(poles, 1, 60);
+                setEngineRpm(c, rpm0, false);
+            }
+            ImGui::TextDisabled("  belt 1 : %.2f, alternator %.0f rpm", c.alternator.beltRatio,
+                                c.ratedEngineRpm() * c.alternator.beltRatio);
+        } else {
+            ImGui::SetNextItemWidth(130);
+            if (ImGui::InputInt("Pole pairs", &poles)) c.alternator.polePairs = std::clamp(poles, 3, 60);
+            ImGui::TextDisabled("  %d-pole alternator on the shaft: %.1f rpm", 2 * c.alternator.polePairs,
+                                c.ratedEngineRpm());
+        }
+        int lub = static_cast<int>(c.lubrication);
+        const char* lubs[] = {"Drip / sight-feed lubrication", "Forced lubrication (oil pump)"};
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##lub", &lub, lubs, 2)) c.lubrication = static_cast<Lubrication>(lub);
+    }
 
     ImGui::SeparatorText("Boiler & engine");
     double setBar = c.boiler.safetySetGauge / 1e5;
@@ -311,13 +342,12 @@ void Ui::setupPanel() {
     c.boiler.safetySetGauge = std::clamp(setBar, 2.0, 25.0) * 1e5;
     double fire = c.firebox.maxFiringRate * 3600.0;
     inD("Max firing (kg/h coal)", fire, 20, "%.0f");
-    c.firebox.maxFiringRate = std::clamp(fire, 50.0, 3000.0) / 3600.0;
-    c.firebox.naturalAir = c.firebox.maxFiringRate * 15.0;
+    c.firebox.maxFiringRate = std::clamp(fire, 50.0, 5000.0) / 3600.0;
     double bore = c.hp.bore * 1000, stroke = c.hp.stroke * 1000;
     inD(c.layout == Layout::TandemCompound ? "HP bore (mm)" : "Bore (mm)", bore, 5, "%.0f");
     inD("Stroke (mm)", stroke, 10, "%.0f");
     c.hp.bore = std::clamp(bore, 80.0, 1200.0) / 1000.0;
-    c.hp.stroke = std::clamp(stroke, 200.0, 2000.0) / 1000.0;
+    c.hp.stroke = std::clamp(stroke, 100.0, 2000.0) / 1000.0;
     if (c.layout == Layout::TandemCompound) {
         double lpb = c.lp.bore * 1000;
         inD("LP bore (mm)", lpb, 5, "%.0f");
@@ -327,9 +357,41 @@ void Ui::setupPanel() {
         c.lp = c.hp;
     }
     double fw = c.mech.flywheelInertia / 1000.0;
-    inD("Flywheel (t m^2)", fw, 1, "%.0f");
-    c.mech.flywheelInertia = std::clamp(fw, 1.0, 500.0) * 1000.0;
-    if (ImGui::Button("Apply (restarts the plant)", ImVec2(-1, 0))) applyConfig(editCfg_);
+    inD("Flywheel (t m^2)", fw, 1, "%.1f");
+    c.mech.flywheelInertia = std::clamp(fw, 0.2, 500.0) * 1000.0;
+    helpMarker("Left at the preset's value, the flywheel is re-sized to keep the same stored energy per kW "
+               "(a faster engine needs a much lighter wheel).");
+
+    ImGui::SeparatorText("Alternator");
+    ImGui::Checkbox("Size to the plant", &autoAlternator_);
+    if (!autoAlternator_) {
+        double kva = c.alternator.ratedKVA;
+        inD("Rating (kVA)", kva, 10, "%.0f");
+        c.alternator.ratedKVA = std::clamp(kva, 20.0, 5000.0);
+    }
+
+    // preview of the design that "Apply" will build
+    const EngineConfig sc = scaleHardware(refCfg_, c, autoAlternator_);
+    ImGui::SeparatorText("Resulting design");
+    const double vp = sc.ratedPistonSpeed(), rpmR = sc.ratedEngineRpm();
+    const bool fast = vp > sc.pistonSpeedLimit() || rpmR > sc.rpmLimit();
+    ImGui::PushStyleColor(ImGuiCol_Text, fast ? ImVec4(1, 0.45f, 0.3f, 1) : ImVec4(0.6f, 0.9f, 0.6f, 1));
+    ImGui::TextWrapped("Piston %.1f m/s (limit %.1f), %.0f rpm (limit %.0f)", vp, sc.pistonSpeedLimit(), rpmR,
+                       sc.rpmLimit());
+    if (fast)
+        ImGui::TextWrapped("Too fast for the running gear: the bearings will run hot and the engine will be stopped. "
+                           "Real engines ran at 2-5 m/s; 500 rpm needs a stroke of ~0.25-0.3 m and forced lubrication.");
+    ImGui::PopStyleColor();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%d Lancashire boiler%s, feed pump %.1f kg/s", sc.boilerCount,
+                       sc.boilerCount > 1 ? "s in battery" : "", sc.injectorFlow);
+    ImGui::TextWrapped("Stop valve %.0f mm, exhaust %.0f mm, ports %.0f x %.0f mm",
+                       std::sqrt(sc.regulatorArea * 4.0 / kPi) * 1000.0, std::sqrt(sc.exhaustPipeArea * 4.0 / kPi) * 1000.0,
+                       sc.hp.valve.portLength * 1000.0, sc.hp.valve.portWidth * 1000.0);
+    ImGui::TextWrapped("Rod %.2f m, flywheel %.1f t m^2, alternator %.0f kVA", sc.hp.rodLength,
+                       sc.mech.flywheelInertia / 1000.0, sc.alternator.ratedKVA);
+    ImGui::PopStyleColor();
+    if (ImGui::Button("Apply (restarts the plant)", ImVec2(-1, 0))) applyConfig(sc);
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +436,7 @@ void Ui::gaugesPanel() {
     if (ImGui::BeginTable("lamps", 2, ImGuiTableFlags_SizingStretchSame)) {
         auto lamp = [](const char* n, bool on, ImU32 c) { ImGui::TableNextColumn(); ui::Lamp(n, on, c); };
         lamp("Breaker closed", s.breakerClosed, IM_COL32(60, 220, 80, 255));
-        lamp("Overspeed trip", s.overspeedTrip, IM_COL32(255, 60, 40, 255));
+        lamp(s.bearingTrip ? "HOT BEARING" : "Overspeed trip", s.overspeedTrip || s.bearingTrip, IM_COL32(255, 60, 40, 255));
         lamp("Tripped", s.tripReason > 1 && s.tripReason != 6, IM_COL32(255, 60, 40, 255));
         lamp("Safety valve", s.safetyOpen, IM_COL32(255, 200, 60, 255));
         lamp("Under-frequency", s.ufTimer > 0.0, IM_COL32(255, 160, 40, 255));
@@ -396,6 +458,18 @@ void Ui::energyPanel() {
         effAvg_ += (s.overallEff - effAvg_) * a;
     }
 
+    {
+        const Bottleneck bn = liveBottleneck(s);
+        ImGui::TextUnformatted("Limiting factor:");
+        ImGui::PushStyleColor(ImGuiCol_Text, bn.limiting ? ImVec4(1, 0.6f, 0.3f, 1) : ImVec4(0.5f, 0.9f, 0.5f, 1));
+        ImGui::TextWrapped("%s", bn.what);
+        ImGui::PopStyleColor();
+        if (bn.hint[0]) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", bn.hint);
+            ImGui::PopStyleColor();
+        }
+    }
     ImGui::TextUnformatted("Where the coal's energy goes");
     const double fuel = std::max(1.0, s.fuelPower);
     struct Stage { const char* name; double w; ImU32 c; };

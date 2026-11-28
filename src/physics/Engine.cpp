@@ -14,7 +14,7 @@ constexpr double kHfgFeed = 2.25e6;
 }
 
 Engine::Engine(const EngineConfig& cfg)
-    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(cfg.mech),
+    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(governedMech(cfg)),
       alt_(cfg.alternator), elec_(cfg.load, cfg.protection, cfg.alternator.ratedKVA) {
     const auto phases = cfg_.cylinderPhases();
     for (size_t i = 0; i < phases.size() && i < static_cast<size_t>(kMaxCylinders); ++i) {
@@ -23,6 +23,14 @@ Engine::Engine(const EngineConfig& cfg)
     }
     mech_.setExtraInertia(alt_.reflectedInertia());
     reset();
+}
+
+// The governor's spindle gearing is chosen for the engine speed that gives
+// rated frequency, as a builder would for the set it is fitted to.
+MechanicsConfig Engine::governedMech(const EngineConfig& cfg) {
+    MechanicsConfig m = cfg.mech;
+    m.governorRatio = Mechanics::ratioForSpeed(m, cfg.ratedEngineRpm() * kTwoPi / 60.0);
+    return m;
 }
 
 void Engine::reset() {
@@ -46,6 +54,9 @@ void Engine::reset() {
     torque_ = indicatedP_ = fuelP_ = steamP_ = steamFlowS_ = elecS_ = 0;
     totalExhaust_ = totalSafety_ = totalWhistle_ = totalDrain_ = totalBurnt_ = totalWater_ = 0;
     overspeedTrip_ = false;
+    bearingT_ = kTamb + 15.0;
+    speedRatio_ = 0.0;
+    bearingTrip_ = false;
     firstStep_ = true;
     frame_ = {};
 }
@@ -63,7 +74,11 @@ void Engine::step(double dt, const ControlState& c) {
     const bool compound = cfg_.layout == Layout::TandemCompound;
 
     // --- trips ----------------------------------------------------------------
-    if (c.resetTrips != lastReset_) { lastReset_ = c.resetTrips; overspeedTrip_ = false; }
+    if (c.resetTrips != lastReset_) {
+        lastReset_ = c.resetTrips;
+        overspeedTrip_ = false;
+        if (bearingT_ < kTamb + 75.0) bearingTrip_ = false;   // only once the bearing has cooled
+    }
     if (mech_.omega() > cfg_.protection.overspeedPu * alt_.ratedEngineOmega()) {
         if (!overspeedTrip_) elec_.forceTrip(TripReason::Overspeed);
         overspeedTrip_ = true;
@@ -72,7 +87,7 @@ void Engine::step(double dt, const ControlState& c) {
     // --- stop valve x governor --------------------------------------------------
     regEff_ = clampd(c.regulator, 0.0, 1.0);
     if (c.governor) regEff_ *= mech_.governorThrottle();
-    if (overspeedTrip_) regEff_ = 0.0;
+    if (overspeedTrip_ || bearingTrip_) regEff_ = 0.0;
     const double regArea = cfg_.regulatorArea * std::pow(regEff_, 1.5);
     regFlow_ = Orifice::massFlow(regArea, 0.80, boilerEnd, {chest_.p(), chest_.rho()}, kZeuner);
     // superheated steam enters the chest above saturation temperature
@@ -205,6 +220,7 @@ void Engine::step(double dt, const ControlState& c) {
         f.valvePos[i] = cyl_[i].lastValvePos();
     }
     f.governorPhi = mech_.governorAngle();
+    f.bearingDistress = std::max(0.0, speedRatio_ - 0.9) + std::max(0.0, (bearingT_ - kTamb - 60.0) / 60.0);
     f.genFreq = alt_.frequency();
     f.genSpeedPu = alt_.speedPu();
     f.genVoltPu = alt_.voltagePu();
@@ -216,6 +232,21 @@ void Engine::step(double dt, const ControlState& c) {
 }
 
 void Engine::slowStep(double dt, const ControlState& c) {
+    // running gear: bearing temperature from the duty relative to what the
+    // lubrication can carry (mean piston speed and rpm, whichever is worse).
+    // Equilibrium rise ~ 50 K x r^3: warm at the limit, smoking at ~1.3x.
+    {
+        const double rpm = std::abs(mech_.omega()) * 60.0 / kTwoPi;
+        const double vp = 2.0 * cfg_.hp.stroke * rpm / 60.0;
+        speedRatio_ = std::max(vp / cfg_.pistonSpeedLimit(), rpm / cfg_.rpmLimit());
+        const double heat = 50.0 * speedRatio_ * speedRatio_ * speedRatio_;   // K at equilibrium
+        bearingT_ += ((kTamb + 15.0 + heat) - bearingT_) * std::min(1.0, dt / 40.0);
+        if (bearingT_ > kTamb + 105.0 && !bearingTrip_) {   // ~120 C: white metal starts to run
+            bearingTrip_ = true;
+            elec_.forceTrip(TripReason::HotBearing);
+        }
+    }
+
     // automatic fireman: PI on boiler pressure, target 0.4 bar below the safety valve
     if (c.autoFire) {
         const double err = (boiler_.safetySetAbs() - 0.4e5 - boiler_.pressure()) / 1e5;
@@ -326,6 +357,13 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.governorThrottle = mech_.governorThrottle();
     s.governorMidRpm = mech_.governorMidSpeed(lastControls_.governorSet) * 60.0 / kTwoPi;
     s.overspeedTrip = overspeedTrip_;
+    s.pistonSpeed = 2.0 * cfg_.hp.stroke * s.rpm / 60.0;
+    s.pistonSpeedLimit = cfg_.pistonSpeedLimit();
+    s.rpmLimit = cfg_.rpmLimit();
+    s.speedRatio = speedRatio_;
+    s.bearingTemp = bearingT_;
+    s.bearingTrip = bearingTrip_;
+    s.ratedRpm = cfg_.ratedEngineRpm();
 
     s.genFreq = alt_.frequency();
     s.genVoltage = alt_.voltageLine();

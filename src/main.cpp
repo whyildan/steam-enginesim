@@ -1,6 +1,6 @@
 // Steam power plant simulator - entry point.
 //
-//   steamsim [--demo] [--preset basic|improved|best]   GUI (default); --demo plays the scripted timeline
+//   steamsim [--demo] [--preset basic|improved|best|highspeed]   GUI (default); --demo plays the scripted timeline
 //   steamsim --render out.wav [--preset ...] [--seconds 90] [--csv out.csv]
 //                                    headless render of the demo scenario
 //   steamsim --play [--preset ...] [--seconds 90]   play the demo scenario live, no GUI
@@ -50,7 +50,7 @@ Args parse(int argc, char** argv) {
         else if (s == "--demo") a.demo = true;
         else if (s == "--bench") a.bench = true;
         else if (s == "--help" || s == "-h") {
-            std::printf("steamsim [--demo] [--preset basic|improved|best]\n"
+            std::printf("steamsim [--demo] [--preset basic|improved|best|highspeed]\n"
                         "steamsim --render out.wav [--csv out.csv] [--seconds N] [--preset ...]\n"
                         "steamsim --play [--seconds N] [--preset ...]\n"
                         "steamsim --bench\n");
@@ -128,6 +128,7 @@ int runBenchTable() {
     { EngineConfig c = Presets::best(); c.condenser.enabled = false; c.firebox.superheater.enabled = false;
       c.feedHeater.enabled = false; cases.push_back({"Compound only", c}); }
     cases.push_back({"Best (compound+SH+cond+FWH)", Presets::best()});
+    cases.push_back({"High-speed (500 rpm compound + FWH)", Presets::highSpeed()});
 
     std::printf("Running %zu plant configurations in parallel (a minute or two)...\n\n", cases.size());
     struct Out { BenchResult maxc, at90; };

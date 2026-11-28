@@ -10,7 +10,7 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)
-![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-24%20passing-brightgreen.svg)
 
 [**Download for Windows**](https://github.com/whyildan/steam-enginesim/releases/latest) · [How it works](#how-it-works) · [References](docs/REFERENCES.md)
 
@@ -32,6 +32,7 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
 - Live **indicator (p-V) diagrams**.
 - Cylinder condensation.
 - Single, twin or **tandem compound** layouts, plus a Watt fly-ball governor.
+- Slow belt-driven mill engines (~77 rpm) or **high-speed sets at 500 rpm** direct-coupled to a 12-pole alternator, with a piston-speed and bearing-temperature limit that depends on the lubrication.
 
 **A real power station**
 - Belt-driven 3-phase **alternator** with an AVR.
@@ -65,6 +66,10 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
   <img src="docs/images/powerhouse-improved.png" width="100%" alt="Improved plant: twin cylinders, superheater, feed heater, exhausting to atmosphere">
 </p>
 
+<p align="center">
+  <img src="docs/images/powerhouse-highspeed.png" width="100%" alt="High-speed set: enclosed compound at 500 rpm with the alternator on the crankshaft">
+</p>
+
 ## Quick start
 
 ### Download
@@ -92,7 +97,7 @@ ctest --test-dir build -C Release
 
 | Command | What it does |
 |---|---|
-| `steamsim` | GUI (preset `basic`, `improved` or `best` via `--preset`) |
+| `steamsim` | GUI (preset `basic`, `improved`, `best` or `highspeed` via `--preset`) |
 | `steamsim --demo` | GUI with the scripted demo (touch any control to take over) |
 | `steamsim --bench` | Compare plant configurations: max kWe, steam & coal per kWh, efficiency |
 | `steamsim --render out.wav --csv out.csv` | Headless run of the demo to a WAV file and telemetry CSV |
@@ -110,6 +115,7 @@ Every configuration below uses the same Lancashire boiler (max 360 kg coal/h, 8.
 | + condenser | 170 | 16.7 | 2.45 | 5.1 % |
 | Improved (twin + superheater + feed heater) | 179 | 17.8 | 2.54 | 4.9 % |
 | **Best** (compound + superheater + condenser + feed heater) | 179 | **9.6** | **1.56** | **7.9 %** |
+| High-speed (500 rpm enclosed compound + feed heater, direct-coupled) | 149 | 16.4 | 2.27 | 5.5 % |
 
 These match period practice: simple non-condensing engines used 15–20 kg of steam per kWh, and good compound condensing sets with superheat used 7–10.
 
@@ -136,8 +142,27 @@ These match period practice: simple non-condensing engines used 15–20 kg of st
 **Tweakable in *Plant setup***
 - Engine layout.
 - Superheater size, condenser (air leakage, UA) and feedwater heater effectiveness.
-- Alternator kVA, poles and belt ratio.
+- Engine speed: belt drive, or direct-coupled with as many alternator poles as 50 Hz needs. Drip or forced lubrication.
 - Safety-valve pressure, furnace capacity, bore and stroke, flywheel.
+- Alternator kVA, or let it be sized to the plant.
+
+Everything you do not set yourself is re-sized with the design:
+- Valve ports, stop valve, exhaust pipe and connecting rod follow the bore, stroke and speed.
+- More firing capacity means more boilers in battery, with a bigger feed pump.
+- The flywheel keeps the same stored energy per kW.
+- The governor is geared for whatever speed gives 50 Hz.
+
+The *Resulting design* box shows the result before you apply it, and *Limiting factor* (Energy tab) tells you live what is holding the plant back.
+
+### Why can't my 2 m-stroke engine run at 500 rpm?
+
+What limits an engine's speed is its **mean piston speed**, 2 × stroke × rpm.
+- Mill engines ran at about 2–4.5 m/s.
+- A 2 m stroke at 500 rpm would be 33 m/s, which no steam engine ever reached.
+- Fast engines did exist, but only with short strokes. In the 1880s–1890s, Willans' central-valve engines and the Belliss & Morcom engines with **forced lubrication** ran at 350–600 rpm, coupled straight to the dynamo. Before about 1890, few engines ran faster than about 120 rpm, because the bearings knocked and ran hot.
+- The simulator models this: above the limit for the lubrication fitted, the bearings heat up and a hot bearing stops the engine.
+- To get 500 rpm, load the *High-speed* preset, or use a stroke of about 0.25 m with forced lubrication.
+- Sources are in [docs/REFERENCES.md](docs/REFERENCES.md#engine-speed-lubrication-and-sizing).
 
 **Things to try**
 - Close the breaker too early. The synchronising check refuses.
@@ -184,6 +209,7 @@ tests        doctest unit tests
 
 - Campaign mode: grow a town's demand, buy upgrades, manage coal and water.
 - Time acceleration and smaller boilers (vertical / locomotive-type) where water management matters.
+- Steam turbines (Parsons) as the next step beyond the high-speed engine.
 - Parallel operation of several sets and synchronising to a grid.
 
 ## License

@@ -54,7 +54,7 @@ double Firebox::step(double dt, const FireboxInputs& in) {
     if (cfg_.superheater.enabled && in.steamFlow > 1e-3 && Tgas > Tw) {
         const double Cs = in.steamFlow * kCpSteam;
         const double Cmin = std::min(C, Cs), Cmax = std::max(C, Cs);
-        const double ua = 2500.0 * clampd(cfg_.superheater.size, 0.0, 1.5); // W/K
+        const double ua = cfg_.superheater.uaPerSize * clampd(cfg_.superheater.size, 0.0, 1.5); // W/K
         const double ntu = ua / std::max(Cmin, 1e-6);
         const double cr = Cmin / Cmax;
         const double e = std::abs(1.0 - cr) < 1e-6 ? ntu / (1.0 + ntu)

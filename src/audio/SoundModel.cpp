@@ -267,6 +267,9 @@ float SoundModel::mechanical(const EngineFrame& f) {
         if (vel != 0.0f) prevValveVel_[i] = vel;
     }
 
+    // worn / overloaded bearings knock harder
+    knock *= 1.0f + 4.0f * static_cast<float>(std::min(2.0, f.bearingDistress));
+
     // condenser air pump, driven off the crosshead: one stroke per revolution
     if (f.condensing && w > 0.3f) {
         const float c0 = static_cast<float>(std::fmod(f.crank, kTwoPi));

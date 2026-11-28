@@ -16,7 +16,8 @@ namespace steam {
 
 struct SuperheaterConfig {
     bool   enabled = false;
-    double size    = 0.6;   // 0..1, scales the heating surface (NTU = 1.6 * size)
+    double size    = 0.6;   // 0..1.5, scales the heating surface
+    double uaPerSize = 2500.0; // W/K per unit size (scaled with the furnace)
 };
 
 struct FireboxConfig {
