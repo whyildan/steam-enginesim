@@ -1,16 +1,86 @@
+<div align="center">
+
 # Steam Power Plant Simulator
 
-A real-time, physics-based simulator of a **steam power house**, written in C++20 with CMake. The sandbox for a later campaign. It models the whole chain:
+**A coal-fired steam power house you can run yourself: fire the boiler, raise steam, run the engine up to speed, close the breaker and keep the lights on at 50 Hz.**
 
-**coal fire → boiler (pressure, water level) → superheater → stop valve + Watt governor → engine (single / twin / tandem compound) → flywheel → belt → AC alternator → switchboard (breaker, protection) → electrical loads**, plus an optional **condenser** and **feedwater heater**.
+Every number, needle, puff of steam and sound comes from a real-time physics model. There are no canned animations and no recorded samples.
 
-- **Sound:** synthesised from the simulated flows and forces, with no samples. It includes exhaust beats, the whistle, drain cocks, the safety valve, rod knock, a generator hum that follows frequency and load, motor-start growl and a breaker clunk.
-- **Visuals:** the animated cutaway shows the fire, water, steam, engine, alternator, switchboard and lamps from the same state.
-- **Sources:** the papers and classic texts behind each model are listed in [docs/REFERENCES.md](docs/REFERENCES.md).
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
+![CMake](https://img.shields.io/badge/build-CMake-064F8C.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)
+![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen.svg)
 
-## Build
+[**Download for Windows**](https://github.com/whyildan/steam-enginesim/releases/latest) · [How it works](#how-it-works) · [References](docs/REFERENCES.md)
 
-Requirements: CMake ≥ 3.24 and a C++20 compiler (tested with Visual Studio 2026 Build Tools). GLFW, Dear ImGui, miniaudio and doctest are downloaded automatically.
+![Overview](docs/images/overview.png)
+
+</div>
+
+---
+
+## Features
+
+**Real thermodynamics**
+- IAPWS-IF97 steam properties.
+- Åström–Bell two-phase boiler with water level, swell/shrink and a safety valve.
+- Furnace combustion limited by draught.
+
+**A real engine**
+- Slide valves with lap, lead and cut-off.
+- Live **indicator (p-V) diagrams**.
+- Cylinder condensation.
+- Single, twin or **tandem compound** layouts, plus a Watt fly-ball governor.
+
+**A real power station**
+- Belt-driven 3-phase **alternator** with an AVR.
+- Frequency that follows engine speed.
+- Breaker with synchronising check.
+- Lamps, heater and a motor with starting inrush.
+- Under/over-frequency, over-current, under-voltage and overspeed protection.
+
+**Upgrades you can feel**
+- Superheater, surface condenser (vacuum!) and feedwater heater.
+- Each one changes the coal and steam burnt per kWh.
+
+**Procedural sound**
+- Exhaust beats from the simulated blast flow (Lighthill jet noise + waveguide pipe).
+- Steam whistle, drain cocks and safety-valve roar.
+- Rod knock.
+- Alternator hum that sags with frequency under load, motor-start growl and breaker clunk.
+
+**Engineering-drawing view**
+- An animated sectional elevation in the style of an early-1900s drawing: hatched sections, numbered callouts, a live key and cylinder detail views.
+
+<p align="center">
+  <img src="docs/images/powerhouse-best.png" width="100%" alt="Sectional elevation of the power house: compound engine, condenser, superheater, alternator">
+</p>
+
+| Switchboard & gauges | Overload: the frequency collapses |
+|:---:|:---:|
+| <img src="docs/images/switchboard.png" width="300"> | <img src="docs/images/overload.png" width="520"> |
+
+<p align="center">
+  <img src="docs/images/powerhouse-improved.png" width="100%" alt="Improved plant: twin cylinders, superheater, feed heater, exhausting to atmosphere">
+</p>
+
+## Quick start
+
+### Download
+
+1. Get the latest `steamsim-*-windows-x64.zip` from [Releases](https://github.com/whyildan/steam-enginesim/releases/latest).
+2. Unzip it and run `steamsim.exe`.
+
+No installer is needed and no runtime is required.
+
+```powershell
+steamsim.exe --preset best --demo     # scripted tour: start-up, load, motor start, overload trip, recovery
+```
+
+### Build from source
+
+You need CMake ≥ 3.24 and a C++20 compiler (tested with Visual Studio 2026 Build Tools). Dependencies are fetched automatically.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64
@@ -18,102 +88,110 @@ cmake --build build --config Release
 ctest --test-dir build -C Release
 ```
 
-## Run
+### Command line
 
-```powershell
-build\Release\steamsim.exe                         # GUI, Basic plant
-build\Release\steamsim.exe --preset best --demo    # Best plant with the scripted demo (touch any control to take over)
-build\Release\steamsim.exe --bench                 # compare configurations: max kWe, kg/kWh, efficiency
-build\Release\steamsim.exe --render out.wav --csv out.csv --preset improved   # headless WAV + telemetry
-```
+| Command | What it does |
+|---|---|
+| `steamsim` | GUI (preset `basic`, `improved` or `best` via `--preset`) |
+| `steamsim --demo` | GUI with the scripted demo (touch any control to take over) |
+| `steamsim --bench` | Compare plant configurations: max kWe, steam & coal per kWh, efficiency |
+| `steamsim --render out.wav --csv out.csv` | Headless run of the demo to a WAV file and telemetry CSV |
+| `steamsim --play` | Play the demo live with no window |
 
-Presets:
-- **Basic:** single cylinder, non-condensing.
-- **Improved:** twin cylinders + superheater + feedwater heater.
-- **Best:** tandem compound + superheater + condenser + feedwater heater.
+## How much electricity?
 
-## How much electricity? (`--bench`)
+Every configuration below uses the same Lancashire boiler (max 360 kg coal/h, 8.5 bar) and a 250 kVA alternator. The numbers come from `steamsim --bench`.
 
-Same Lancashire boiler (max 360 kg/h coal, 8.5 bar) and a 250 kVA alternator for every row. Coal figures are steady state.
-
-| Configuration | max continuous kWe | steam kg/kWh @90 kW | coal kg/kWh @90 kW | overall efficiency |
+| Configuration | Max continuous kWe | Steam kg/kWh | Coal kg/kWh | Overall efficiency |
 |---|---:|---:|---:|---:|
-| Basic (single, non-condensing) | 144 (boiler-limited) | 19.4 | 2.86 | 4.3 % |
-| Basic + feedwater heater | 153 | 19.4 | 2.63 | 4.7 % |
-| Basic + superheater | 157 | 16.1 | 2.52 | 4.9 % |
-| Basic + condenser | 170 (boiler-limited) | 16.7 | 2.45 | 5.1 % |
-| Improved (twin + SH + FWH) | 179 | 17.8 | 2.54 | 4.9 % |
-| Compound only | 136 | 16.3 | 2.45 | 5.1 % |
-| **Best** (compound + SH + condenser + FWH) | 179 (engine-limited at 60 % cut-off) | **9.6** | **1.56** | **7.9 %** |
+| Basic (single cylinder, non-condensing) | 144 | 19.4 | 2.86 | 4.3 % |
+| + feedwater heater | 153 | 19.4 | 2.63 | 4.7 % |
+| + superheater | 157 | 16.1 | 2.52 | 4.9 % |
+| + condenser | 170 | 16.7 | 2.45 | 5.1 % |
+| Improved (twin + superheater + feed heater) | 179 | 17.8 | 2.54 | 4.9 % |
+| **Best** (compound + superheater + condenser + feed heater) | 179 | **9.6** | **1.56** | **7.9 %** |
 
-These match historical practice: small simple non-condensing engines used 15–20 kg steam/kWh, and good compound condensing superheated sets 7–10.
+These match period practice: simple non-condensing engines used 15–20 kg of steam per kWh, and good compound condensing sets with superheat used 7–10.
 
-"Engine-limited" rows can give more power with a longer cut-off. The compound's limit at 60 % cut-off is an under-frequency trip, so lengthening the cut-off raises it.
+## Playing the sandbox
 
-## What can be tweaked
+**Keys**
 
-**Live controls**
+| Keys | Action |
+|---|---|
+| K / O / T | Close / open the breaker, reset trips |
+| - / = | Demand kW |
+| L / H / M | Lamps / heater / motor |
+| Up / Down | Stop valve |
+| Left / Right | Cut-off |
+| [ / ] | Governor speed trim |
+| G | Governor on/off |
+| Q / E | Firing rate |
+| R / F | Flue damper |
+| I | Feed pump |
+| Z / X | Feed valve |
+| C | Drain cocks |
+| Space | Whistle |
 
-| Group | Control | Keys |
-|---|---|---|
-| Switchboard | Close / open breaker, reset trips | K / O / T |
-| | Demand kW | - / = |
-| | Power factor | |
-| | Lamps 30 kW, heater 40 kW, motor 37 kW (5× inrush) | L / H / M |
-| | AVR voltage | |
-| Engine | Stop valve | Up / Down |
-| | Cut-off (HP and LP for compound) | Left / Right |
-| | Governor on/off and speed trim | G, [ / ] |
-| | Drain cocks | C |
-| | Whistle | Space |
-| Fire | Automatic fireman or manual firing rate | Q / E |
-| | Flue damper | R / F |
-| Water | Automatic feed or pump + feed valve | I, Z / X |
-| | Condenser cooling water | |
-
-**Plant setup** (apply restarts the plant)
+**Tweakable in *Plant setup***
 - Engine layout.
-- Superheater (size), condenser (air leakage, UA), feedwater heater (effectiveness).
-- Alternator kVA, pole pairs, belt ratio.
-- Safety-valve pressure, boiler firing capacity, bore and stroke (HP/LP), flywheel inertia.
+- Superheater size, condenser (air leakage, UA) and feedwater heater effectiveness.
+- Alternator kVA, poles and belt ratio.
+- Safety-valve pressure, furnace capacity, bore and stroke, flywheel.
 
 **Things to try**
-- Close the breaker before the set is up to speed. It refuses, because voltage and frequency must be in range.
-- Start the motor and watch the frequency and voltage dip.
-- Load the set until the frequency falls below 47.5 Hz and the under-frequency relay trips.
-- Open the breaker with the governor off and watch the engine overspeed and trip the stop valve.
-- Cut the condenser water and watch the vacuum go and the power fall.
-- Trim the governor to bring the frequency back to 50 Hz under load (it has droop).
+- Close the breaker too early. The synchronising check refuses.
+- Start the motor and watch volts and hertz dip.
+- Pile on load until the under-frequency relay trips.
+- Throw off load with the governor disabled and watch the stop valve trip on overspeed.
+- Choke the condenser water and watch the vacuum go.
+- Trim the governor to bring the frequency back to 50.00 Hz.
 
 ## How it works
 
-### Physics (`src/physics`)
-- **SteamTables:** IAPWS-IF97 Region 4 saturation line plus saturated-property tables.
-- **Firebox:** the furnace burns coal with an ignition lag, limited by air through the damper; unburnt "green" coal gives black smoke. It covers furnace radiation and flue convection (ε-NTU), with an optional **superheater** in the downtake.
-- **Boiler:** Åström–Bell lumped two-phase drum model. It solves pressure and water volume each step, includes swell/shrink and a pop safety valve, and takes feed temperature into account.
-- **Cylinder:** double-acting control volumes and a D slide valve on an eccentric (lap, lead, cut-off). It includes **cylinder-wall condensation and re-evaporation**, the loss that superheating and compounding reduce.
-- **Engine:** steam chest, compound **receiver**, exhaust to atmosphere or **condenser**. The condenser condenses UA·(T_sat − T_cw)/h_fg plus air partial pressure and returns the hotwell as feed. Exhaust steam drives the **feedwater heater**.
-- **Mechanics:** a flywheel plus the alternator rotor through the belt (inertia × ratio²), and a **Watt governor** (Maxwell 1868) with speed trim and droop.
-- **Alternator:** synchronous machine phasor model, E behind jXs into the load impedance, with f = p·n/60. It includes an AVR (PI) with field lag and ceiling, losses (copper, iron, windage), and shaft torque = (P + losses)/ω.
-- **ElectricalSystem:** constant-impedance loads and motor inrush. Protection covers under- and over-frequency, over-current and under-voltage with delays, plus synchronising checks before closing, and a kWh meter. Engine overspeed closes the stop valve.
-- **Bench:** steady-state runs with an automatic fireman and feed. Coal is computed from the steam actually used and the furnace model at equilibrium.
+```
+coal → furnace ─┬─ radiation + flues → boiler (M, U → p, level) ── feed pump ← feed heater ← (hotwell)
+                └─ superheater ─→ stop valve × Watt governor → valve chest → cylinders (HP → receiver → LP)
+                                                                                 │
+               flywheel ← crank ← piston ←───────────────────────────────────────┘     exhaust → air / condenser
+                  └── belt → alternator (E = s·If, jXs, AVR) → breaker + relays → lamps / heater / motor
+```
 
-### Sound (`src/audio`)
-- **Exhaust:** Lighthill jet noise (p ∝ sqrt(ṁU⁷), Strouhal spectrum) plus the volume-velocity derivative, through a waveguide exhaust pipe. With a condenser it becomes a muffled thump plus the air pump.
-- **Alternator:** 2f magnetostriction hum with harmonics, scaled by current, plus fan noise.
-- **Other sources:** whistle (quarter-wave bells), drain cocks, safety valve, rod knock and valve clatter, fire, and a listener model (distance, air absorption, ground reflection, reverb, limiter).
+**Physics**
+- Runs inside the audio callback at 96 kHz, so the exhaust beats are sample-accurate.
+- The boiler, furnace and electrical side update at 1 kHz.
+- The UI reads lock-free snapshots and telemetry.
 
-### Threads
-The simulation runs inside the audio callback (sample-accurate beats). Controls travel through a lock-free triple buffer, and snapshots, telemetry and the audio scope travel back through lock-free buffers.
+**Sound**
+- Every source is driven by simulated flows and forces.
+- Jet noise scales as p ∝ sqrt(ṁU⁷) with a Strouhal-tracked spectrum.
+- The exhaust pipe is a digital waveguide; the whistle uses quarter-wave bells; the machinery uses modal resonators.
+- The listener model includes distance, air absorption, ground reflection and reverb.
 
-## Layout
+**Sources**
+- Every model is tied to its source in [docs/REFERENCES.md](docs/REFERENCES.md).
+- They include IAPWS-IF97, Åström & Bell (2000), Maxwell's *On Governors* (1868), Lighthill (1952), Kundur's *Power System Stability and Control*, and Baldan et al. (2015) on procedural engine sound.
 
 ```
-src/core     constants, controls (ControlChannel), lock-free buffers
-src/physics  steam tables, orifice, firebox(+superheater), boiler, cylinder, mechanics(+governor),
-             alternator, electrical system, condenser, engine assembly, presets, bench
-src/audio    DSP blocks, sound model, simulator, demo scenario, audio device
-src/app      GLFW/ImGui app, panels, widgets (dials, reed frequency meter, gauge glass, p-V), power-house view
-tests        doctest: IF97, boiler conservation, valve timing, governor/frequency, breaker & protection,
-             motor inrush, AVR & power balance, condenser vacuum, upgrade comparisons
+src/core     constants, controls, lock-free buffers
+src/physics  steam tables, furnace, boiler, cylinder, mechanics, alternator, switchboard, condenser, bench
+src/audio    DSP, sound model, simulator, demo scenario, audio device
+src/app      GLFW + Dear ImGui app, gauges, engineering-drawing view
+tests        doctest unit tests
 ```
+
+## Roadmap
+
+- Campaign mode: grow a town's demand, buy upgrades, manage coal and water.
+- Time acceleration and smaller boilers (vertical / locomotive-type) where water management matters.
+- Parallel operation of several sets and synchronising to a grid.
+
+## License
+
+[MIT](LICENSE) © 2026 Whyildan Wahyu Pratama.
+
+Third-party components keep their own licenses, which are all permissive and compatible with MIT:
+- [GLFW](https://www.glfw.org/) (zlib/libpng)
+- [Dear ImGui](https://github.com/ocornut/imgui) (MIT)
+- [miniaudio](https://miniaud.io/) (public domain / MIT-0)
+- [doctest](https://github.com/doctest/doctest) (MIT)

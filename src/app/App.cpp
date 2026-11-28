@@ -47,7 +47,7 @@ int App::run(bool demo, const char* preset) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-    GLFWwindow* window = glfwCreateWindow(1680, 980, "Steam Engine Simulator", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1680, 980, "Steam Power Plant Simulator", nullptr, nullptr);
     if (!window) { glfwTerminate(); return 1; }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
