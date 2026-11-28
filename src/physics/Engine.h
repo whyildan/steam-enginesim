@@ -72,10 +72,11 @@ private:
 
     double time_ = 0;
     int slowCounter_ = 0, slowDecimation_ = 96;
-    double accDt_ = 0, accSteam_ = 0, accFeed_ = 0, accFeedEnergy_ = 0;
+    double accDt_ = 0, accSteam_ = 0, accFeed_ = 0, accFeedEnergy_ = 0, accExhaust_ = 0;
+    double feedTempBoiler_ = 288.15;
     double regFlow_ = 0, regEff_ = 0, whistleFlow_ = 0, drainFlow_ = 0, feed_ = 0, feedTemp_ = 288.15;
     double firingCmd_ = 0, feedValveCmd_ = 0, autoFireInteg_ = 0;
-    double torque_ = 0, indicatedP_ = 0, fuelP_ = 0, steamP_ = 0, steamFlowS_ = 0, elecS_ = 0;
+    double torque_ = 0, indicatedP_ = 0, fuelP_ = 0, steamP_ = 0, steamFlowS_ = 0, elecS_ = 0, fanS_ = 0;
     double totalExhaust_ = 0, totalSafety_ = 0, totalWhistle_ = 0, totalDrain_ = 0, totalBurnt_ = 0, totalWater_ = 0;
     bool overspeedTrip_ = false;
     // bearings / running gear

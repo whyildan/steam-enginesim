@@ -30,7 +30,7 @@ using namespace steam;
 namespace {
 
 struct Args {
-    std::string render, csv, preset = "basic";
+    std::string render, csv, preset = "basic", boiler;
     double seconds = kScenarioLength;
     bool play = false;
     bool demo = false;
@@ -45,18 +45,21 @@ Args parse(int argc, char** argv) {
         if (s == "--render") a.render = next();
         else if (s == "--csv") a.csv = next();
         else if (s == "--preset") a.preset = next();
+        else if (s == "--boiler") a.boiler = next();
         else if (s == "--seconds") a.seconds = std::atof(next().c_str());
         else if (s == "--play") a.play = true;
         else if (s == "--demo") a.demo = true;
         else if (s == "--bench") a.bench = true;
         else if (s == "--help" || s == "-h") {
             std::printf("steamsim [--demo] [--preset basic|improved|best|highspeed]\n"
+                        "         [--boiler lancashire|loco|scotch|watertube|oncethrough]\n"
                         "steamsim --render out.wav [--csv out.csv] [--seconds N] [--preset ...]\n"
                         "steamsim --play [--seconds N] [--preset ...]\n"
                         "steamsim --bench\n");
             std::exit(0);
         }
     }
+    if (!a.boiler.empty()) a.preset += ":" + a.boiler;
     return a;
 }
 

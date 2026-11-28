@@ -21,10 +21,11 @@ constexpr double kZeunerExponent = 1.135; // isentropic exponent of dry saturate
 Boiler::Boiler(const BoilerConfig& cfg) : cfg_(cfg) { reset(); }
 
 void Boiler::reset() {
-    V_ = kPi * sq(cfg_.barrelRadius) * cfg_.barrelLength;
+    V_ = kPi * sq(cfg_.barrelRadius) * cfg_.barrelLength + cfg_.extraWaterVolume;
     p_ = cfg_.initialPressure;
     props_ = SteamTables::sat(p_);
-    Vw_ = segmentArea(cfg_.initialLevel * 2.0 * cfg_.barrelRadius, cfg_.barrelRadius) * cfg_.barrelLength;
+    Vw_ = segmentArea(cfg_.initialLevel * 2.0 * cfg_.barrelRadius, cfg_.barrelRadius) * cfg_.barrelLength
+        + cfg_.extraWaterVolume;
     const double Vs = V_ - Vw_;
     M_ = Vw_ * props_.rhoF() + Vs * props_.rhoG();
     U_ = energyAt(p_, M_);
@@ -70,7 +71,7 @@ void Boiler::solvePressure() {
 
 double Boiler::levelFromVolume(double vol) const {
     const double R = cfg_.barrelRadius;
-    const double A = clampd(vol / cfg_.barrelLength, 0.0, kPi * R * R);
+    const double A = clampd((vol - cfg_.extraWaterVolume) / cfg_.barrelLength, 0.0, kPi * R * R);
     // bisection on segment height
     double lo = 0.0, hi = 2.0 * R;
     for (int i = 0; i < 40; ++i) {

@@ -47,11 +47,12 @@ void Engine::reset() {
     exhaust_.setState(pExh, 373.15, cfg_.exhaustVolume);
     time_ = 0;
     slowCounter_ = 0;
-    accDt_ = accSteam_ = accFeed_ = accFeedEnergy_ = 0;
+    accDt_ = accSteam_ = accFeed_ = accFeedEnergy_ = accExhaust_ = 0;
+    feedTempBoiler_ = cfg_.boiler.feedTemperature;
     regFlow_ = regEff_ = whistleFlow_ = drainFlow_ = feed_ = 0;
     feedTemp_ = cfg_.boiler.feedTemperature;
     firingCmd_ = feedValveCmd_ = autoFireInteg_ = 0;
-    torque_ = indicatedP_ = fuelP_ = steamP_ = steamFlowS_ = elecS_ = 0;
+    torque_ = indicatedP_ = fuelP_ = steamP_ = steamFlowS_ = elecS_ = fanS_ = 0;
     totalExhaust_ = totalSafety_ = totalWhistle_ = totalDrain_ = totalBurnt_ = totalWater_ = 0;
     overspeedTrip_ = false;
     bearingT_ = kTamb + 15.0;
@@ -165,10 +166,11 @@ void Engine::step(double dt, const ControlState& c) {
     accDt_ += dt;
     accSteam_ += (std::max(0.0, regFlow_) + whistleFlow_) * dt;
     accFeed_ += feed_ * dt;
+    if (!cfg_.condenser.enabled) accExhaust_ += std::max(0.0, mOut) * dt;
     if (++slowCounter_ >= slowDecimation_) {
         slowStep(accDt_, c);
         slowCounter_ = 0;
-        accDt_ = accSteam_ = accFeed_ = 0;
+        accDt_ = accSteam_ = accFeed_ = accExhaust_ = 0;
     }
 
     totalExhaust_ += std::max(0.0, cfg_.condenser.enabled ? 0.0 : mOut) * dt;
@@ -256,8 +258,6 @@ void Engine::slowStep(double dt, const ControlState& c) {
         firingCmd_ = c.firing;
         autoFireInteg_ = 0.0;
     }
-    const double q = firebox_.step(dt, {firingCmd_, c.damper, boiler_.temperature(), steamFlowS_});
-
     // feed temperature: hotwell (condensing) or cold tank, raised by the feed heater
     const double tCold = cfg_.condenser.enabled ? cond_.hotwellTemp() : cfg_.boiler.feedTemperature;
     feedTemp_ = tCold;
@@ -266,7 +266,16 @@ void Engine::slowStep(double dt, const ControlState& c) {
         if (tSrc > tCold) feedTemp_ = tCold + cfg_.feedHeater.effectiveness * (tSrc - tCold);
     }
     const double feedAvg = accFeed_ / dt;
-    boiler_.step(dt, q, accSteam_ / dt, feedAvg, feedTemp_);
+
+    // furnace: draught from the blast pipe (exhaust to air) or fans; economizer on the feed
+    FireboxInputs fi{firingCmd_, c.damper, boiler_.temperature(), steamFlowS_};
+    fi.exhaustFlow = cfg_.condenser.enabled ? -1.0 : accExhaust_ / dt;
+    fi.feedFlow = feedAvg;
+    fi.feedTemp = feedTemp_;
+    fi.feedMaxTemp = boiler_.temperature() - 15.0;
+    const double q = firebox_.step(dt, fi);
+    feedTempBoiler_ = feedTemp_ + (feedAvg > 1e-4 ? firebox_.economizerPower() / (feedAvg * kCpWater) : 0.0);
+    boiler_.step(dt, q, accSteam_ / dt, feedAvg, feedTempBoiler_);
 
     // electrical side
     ElectricalInputs ei;
@@ -275,6 +284,7 @@ void Engine::slowStep(double dt, const ControlState& c) {
     ei.lamps = c.lamps;
     ei.heater = c.heater;
     ei.motor = c.motor;
+    ei.stationKw = firebox_.fanPower() / 1000.0;
     ei.closeCmd = c.breakerClose;
     ei.openCmd = c.breakerOpen;
     double g = 0, b = 0;
@@ -285,7 +295,8 @@ void Engine::slowStep(double dt, const ControlState& c) {
     // energy accounting (smoothed)
     const double a = std::min(1.0, dt / 2.0);
     fuelP_ += (firebox_.fuelPower() - fuelP_) * a;
-    steamP_ += (q + firebox_.superheatPower() - steamP_) * a;
+    steamP_ += (q + firebox_.superheatPower() + firebox_.economizerPower() - steamP_) * a;
+    fanS_ += (firebox_.fanPower() - fanS_) * a;
     steamFlowS_ += (accSteam_ / dt - whistleFlow_ - steamFlowS_) * a;
     elecS_ += (alt_.powerW() - elecS_) * a;
     totalSafety_ += boiler_.safety().flow * dt;
@@ -323,6 +334,11 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.superheat = firebox_.superheatDelta();
     s.steamTemp = boiler_.temperature() + firebox_.superheatDelta();
     s.superheatPower = firebox_.superheatPower();
+    s.boilerType = cfg_.boilerType;
+    s.econPower = firebox_.economizerPower();
+    s.fanPower = fanS_;
+    s.combustionEff = firebox_.combustionEff();
+    s.feedTempBoiler = feedTempBoiler_;
 
     s.pChest = chest_.p();
     s.tChest = chest_.T();
@@ -389,7 +405,7 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.indicatedPower = indicatedP_;
     s.frictionPower = mech_.frictionPower();
     s.shaftPower = indicatedP_ - mech_.frictionPower();
-    const double pe = elecS_ / 1000.0; // kW
+    const double pe = (elecS_ - fanS_) / 1000.0; // kW net of the station (fan) load
     s.steamRate = pe > 1.0 ? steamFlowS_ * 3600.0 / pe : 0.0;
     // Coal per kWh from the steam actually used (heat it carries / boiler efficiency),
     // so energy going into or out of the boiler's large heat store does not distort it.
@@ -399,7 +415,8 @@ void Engine::fillSnapshot(Snapshot& s) const {
     const double coalSteady = steamHeat / (boilerEff * cfg_.firebox.lhv); // kg/s
     s.coalRate = pe > 1.0 ? coalSteady * 3600.0 / pe : 0.0;
     s.coalRateNow = pe > 1.0 ? (fuelP_ / cfg_.firebox.lhv) * 3600.0 / pe : 0.0;
-    s.overallEff = coalSteady > 1e-6 ? elecS_ / (coalSteady * cfg_.firebox.lhv) : 0.0;
+    s.overallEff = coalSteady > 1e-6 ? (elecS_ - fanS_) / (coalSteady * cfg_.firebox.lhv) : 0.0;
+    s.netPower = elecS_ - fanS_;
     s.boilerEff = boilerEff;
     s.energyKWh = elec_.energyKWh();
     s.coalTotal = totalBurnt_;

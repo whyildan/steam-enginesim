@@ -82,6 +82,7 @@ void ElectricalSystem::update(double dt, const ElectricalInputs& in, const Alter
         bPu += g * std::tan(std::acos(std::clamp(pf, 0.05, 1.0)));
     };
     add(std::clamp(in.demandKw, 0.0, load_.maxDemandKw), in.demandPf);
+    if (in.stationKw > 0.0) add(in.stationKw, 0.85);
     if (in.lamps) add(load_.lampsKw, 1.0);
     if (in.heater) add(load_.heaterKw, 1.0);
     if (motorOn) {

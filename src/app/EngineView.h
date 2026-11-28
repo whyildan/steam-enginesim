@@ -49,6 +49,11 @@ private:
     void spawnFromFlows(const Snapshot& s, float dt);
 
     void drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
+    void drawBoilerLancashire(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
+    void drawBoilerLocomotive(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
+    void drawBoilerScotch(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
+    void drawBoilerWaterTube(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
+    void drawBoilerOnceThrough(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
     void drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
     void drawTitleBlock(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
     void drawCylinderDetail(ImDrawList* dl, ImVec2 p0, ImVec2 size, const Snapshot& s, const EngineConfig& cfg, int cyl);
@@ -68,6 +73,10 @@ private:
     float fireX0_ = 0, fireX1_ = 0, fireY0_ = 0, fireY1_ = 0;
     float waterX0_ = 0, waterX1_ = 0, waterY0_ = 0, waterTop_ = 0;
     float heatX0_ = 0, heatX1_ = 0, heatY0_ = 0, heatY1_ = 0;
+    float feedInX_ = 0, feedInY_ = 0;      // feed check valve on the boiler
+    float mainX_ = 6.5f;                   // where the boiler's steam pipe joins the main
+    ImU32 mainCol_ = 0;
+    float blastX_ = -1, blastY_ = 0;       // locomotive blast pipe (exhaust inlet), < 0: none
     // callout anchors (scene metres)
     struct Callout { int n; float ax, ay, bx, by; };
     std::vector<Callout> callouts_;

@@ -28,6 +28,13 @@ const char* layoutName(Layout l);
 enum class Lubrication { Drip, Forced };
 const char* lubricationName(Lubrication l);
 
+// Boiler families (see docs/REFERENCES.md, "Boilers").
+enum class BoilerType { Lancashire, Locomotive, ScotchMarine, WaterTube, OnceThrough };
+const char* boilerTypeName(BoilerType t);
+constexpr int kBoilerTypeCount = 5;
+
+enum class PrimeMover { Reciprocating, Turbine };
+
 struct FeedHeaterConfig {
     bool   enabled       = false;
     double effectiveness = 0.7;   // fraction of the possible temperature rise (exhaust steam heats the feed)
@@ -51,6 +58,8 @@ struct EngineConfig {
     Layout layout = Layout::Single;
     Lubrication lubrication = Lubrication::Drip;
     int boilerCount = 1;              // boilers in battery (display; the boiler model is lumped)
+    BoilerType boilerType = BoilerType::Lancashire;
+    PrimeMover primeMover = PrimeMover::Reciprocating;
 
     FireboxConfig firebox;            // includes the superheater option
     BoilerConfig boiler;
@@ -86,7 +95,19 @@ struct EngineConfig {
     // mean piston speed [m/s] and crank speed [rpm].
     double pistonSpeedLimit() const { return lubrication == Lubrication::Forced ? 6.0 : 4.5; }
     double rpmLimit() const { return lubrication == Lubrication::Forced ? 650.0 : 160.0; }
+    // Highest safety-valve setting the boiler and the prime mover allow [Pa gauge].
+    double maxSafetyGauge() const;
 };
+
+// Sets the boiler and furnace for one unit of the given type, sized for the
+// reference firing rate of 0.1 kg/s (360 kg/h). Keeps the superheater choice,
+// clamps the safety valve to the new limit.
+void applyBoilerType(EngineConfig& c, BoilerType t);
+bool boilerTypeFromName(const std::string& name, BoilerType& t);   // lancashire, loco, scotch, watertube, oncethrough
+// Coal one boiler of the type can fire [kg/s] (sets the "boilers in battery").
+double unitFiringRate(BoilerType t);
+// Typical efficiency range at design load from the literature (display).
+void boilerEfficiencyRange(BoilerType t, double& lo, double& hi);
 
 // Sets the drive so that rated frequency comes at `rpm`. Belt drive keeps the
 // pole pairs and changes the belt ratio; direct coupling (belt 1:1) picks the
@@ -111,7 +132,7 @@ namespace Presets {
     EngineConfig improved();   // twin cylinders + feedwater heater
     EngineConfig best();       // tandem compound + superheater + condenser + feedwater heater
     EngineConfig highSpeed();  // enclosed high-speed compound, forced lubrication, 500 rpm direct-coupled
-    EngineConfig byName(const std::string& name);
+    EngineConfig byName(const std::string& name);   // "preset" or "preset:boiler"
     const std::vector<std::string>& names();
 }
 

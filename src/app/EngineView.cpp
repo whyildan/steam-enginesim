@@ -413,80 +413,17 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         dl->AddLine(xf.P(x, eaves + 0.18f), xf.P(x, yTop), kInkSoft, 1.0f);
     }
 
-    // ===== boiler house ======================================================
-    const float bcY = 2.0f, bR = static_cast<float>(cfg.boiler.barrelRadius);
-    const float bx0 = 0.5f, bx1 = 8.5f, shell = 0.07f;
-    const float crownY = (bcY - bR) + static_cast<float>(cfg.boiler.crownSheetLevel) * 2.0f * bR;
-    const float flueR = 0.42f, flueY = crownY - flueR;
-    const float waterY = (bcY - bR) + static_cast<float>(s.levelApparent) * 2.0f * bR;
-    smokeX_ = 9.7f; smokeTop_ = 9.9f;
-    safetyX_ = 3.0f; safetyY_ = bcY + bR + 0.45f;
-    whistleX_ = 5.0f; whistleY_ = bcY + bR + 0.6f;
-    fireX0_ = 0.7f; fireX1_ = 2.6f; fireY0_ = flueY - flueR + 0.08f; fireY1_ = crownY - 0.02f;
-    waterX0_ = bx0; waterX1_ = bx1; waterY0_ = bcY - bR; waterTop_ = waterY;
-    heatX0_ = 0.7f; heatX1_ = 6.5f; heatY0_ = crownY; heatY1_ = crownY + 0.15f;
-
-    // brick setting with the side flues, downtake and chimney
-    brick(dl, xf, 0.15f, groundY, 8.85f, bcY - 0.1f, thin);
-    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
-    box(dl, xf, 0.5f, 0.25f, 8.5f, 0.75f, fromVec(gasCool, 0.75f), thin);            // bottom flue (return gases)
-    box(dl, xf, 8.85f, groundY + 0.25f, 9.25f, 3.2f, fromVec(gasCool, 0.85f), thin);  // downtake
-    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);                    // chimney stack
-    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f); // cap
-    if (cfg.firebox.superheater.enabled) {
-        // superheater elements hung in the downtake
-        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
-        for (int i = 0; i < 6; ++i) {
-            const float y = 0.55f + i * 0.38f;
-            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), kInk, xf.L(0.07f) + 2.0f);
-            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), shc, xf.L(0.07f));
-        }
-    }
-
-    // boiler shell (sectioned plate), steam space, water, furnace flue
-    box(dl, xf, bx0, bcY - bR, bx1, bcY + bR, fluid(s.pBoiler, pMax, 0.85f), 0, kInk, xf.L(0.25f));
-    {
-        const ImVec2 a = xf.P(bx0 + shell, bcY - bR + shell), b = xf.P(bx1 - shell, std::min(waterY, bcY + bR - shell));
-        dl->AddRectFilled(mn(a, b), mx(a, b), kWater);
-        // gently moving water line
-        const float amp = 0.01f + 0.018f * static_cast<float>(std::min(1.0, std::max(0.0, s.steamGen)));
-        ImVec2 prev = xf.P(bx0 + shell, waterY);
-        for (float x = bx0 + shell; x <= bx1 - shell; x += 0.12f) {
-            const ImVec2 pt = xf.P(x, waterY + amp * std::sin(x * 5.0f + time_ * 4.0f));
-            dl->AddLine(prev, pt, IM_COL32(60, 95, 140, 255), 1.2f);
-            prev = pt;
-        }
-    }
-    // furnace tube: fire grate at the front, hot gases along it
-    {
-        const ImVec2 a = xf.P(bx0, flueY + flueR), b = xf.P(bx1, flueY - flueR);
-        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.9f), fromVec(gasCool, 0.85f), fromVec(gasCool, 0.85f), fromVec(gasHot, 0.9f));
-        section(dl, xf, bx0, flueY + flueR, bx1, flueY + flueR + shell, kMetal, thin, 3.0f);
-        section(dl, xf, bx0, flueY - flueR - shell, bx1, flueY - flueR, kMetal, thin, 3.0f);
-        // fire bed and grate bars
-        const float bedH = std::min(0.25f, static_cast<float>(s.bedMass / 500.0) * 0.6f + 0.04f);
-        const ImVec2 f0 = xf.P(fireX0_, fireY0_ + bedH), f1 = xf.P(fireX1_, fireY0_);
-        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
-        for (float x = fireX0_; x <= fireX1_; x += 0.12f) dl->AddLine(xf.P(x, fireY0_ - 0.06f), xf.P(x, fireY0_), kInk, 1.0f);
-        section(dl, xf, fireX1_, fireY0_, fireX1_ + 0.15f, fireY0_ + 0.35f, kBrick, thin, 4.0f); // bridge wall
-        dl->PushClipRect(mn(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR)), mx(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR)), true);
-        drawParticles(dl, xf, Kind::Flame, s);
-        dl->PopClipRect();
-    }
-    dl->PushClipRect(mn(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), mx(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), true);
-    drawParticles(dl, xf, Kind::Bubble, s);
-    dl->PopClipRect();
-    // shell plate outline (double line = sectioned plate)
-    dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), kInk, xf.L(0.25f), 0, lw * 1.3f);
-    dl->AddRect(xf.P(bx0 + shell, bcY + bR - shell), xf.P(bx1 - shell, bcY - bR + shell), kInkSoft, xf.L(0.22f), 0, 1.0f);
-    // mountings: dome, safety valve, whistle, gauge glass
-    section(dl, xf, 6.2f, bcY + bR - 0.02f, 6.8f, bcY + bR + 0.35f, kMetal, thin, 4.0f);
-    box(dl, xf, safetyX_ - 0.09f, bcY + bR, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
-    box(dl, xf, whistleX_ - 0.06f, bcY + bR, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
-    box(dl, xf, 0.3f, bcY - 0.45f, 0.42f, bcY + 0.45f, IM_COL32(235, 240, 245, 255), thin);
-    {
-        const float gl = std::clamp(waterY, bcY - 0.45f, bcY + 0.45f);
-        box(dl, xf, 0.3f, bcY - 0.45f, 0.42f, gl, kWater, thin);
+    // ===== boiler house: one drawing per boiler type ============================
+    const float mainY = 4.7f;
+    const float flowAmt = static_cast<float>(std::clamp(s.regulatorFlow / 0.5, 0.0, 1.0));
+    const float valveX = 12.3f;
+    blastX_ = -1.0f;
+    switch (cfg.boilerType) {
+        case BoilerType::Locomotive: drawBoilerLocomotive(dl, xf, s, cfg, mainY, flowAmt); break;
+        case BoilerType::ScotchMarine: drawBoilerScotch(dl, xf, s, cfg, mainY, flowAmt); break;
+        case BoilerType::WaterTube: drawBoilerWaterTube(dl, xf, s, cfg, mainY, flowAmt); break;
+        case BoilerType::OnceThrough: drawBoilerOnceThrough(dl, xf, s, cfg, mainY, flowAmt); break;
+        default: drawBoilerLancashire(dl, xf, s, cfg, mainY, flowAmt); break;
     }
 
     // ===== feedwater: pump -> feed heater -> boiler ==========================
@@ -506,31 +443,20 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         dl->AddLine(xf.P(-0.65f, 0.65f), xf.P(-0.65f, 2.85f), kInkSoft, 1.0f);
         const ImVec2 ex[] = {{-0.65f, 3.0f}, {-0.65f, 3.5f}};
         pipe(dl, xf, ex, 2, fluid(s.pExhaust, 2.5e5), 0.07f, 0.0f, flowAnim_, thin);
-        const ImVec2 fp[] = {{-0.35f, 2.75f}, {0.1f, 2.75f}, {0.1f, 2.2f}, {bx0 + 0.05f, 2.2f}};
+        const ImVec2 fp[] = {{-0.35f, 2.75f}, {0.1f, 2.75f}, {0.1f, feedInY_}, {feedInX_, feedInY_}};
         pipe(dl, xf, fp, 4, feedCol, 0.08f, feedFlow, flowAnim_, thin);
         callouts_.push_back({9, -0.65f, 2.0f, -0.65f, 4.4f});
     } else {
-        const ImVec2 fp[] = {{-0.95f, 1.0f}, {0.1f, 1.0f}, {0.1f, 2.2f}, {bx0 + 0.05f, 2.2f}};
+        const ImVec2 fp[] = {{-0.95f, 1.0f}, {0.1f, 1.0f}, {0.1f, feedInY_}, {feedInX_, feedInY_}};
         pipe(dl, xf, fp, 4, feedCol, 0.08f, feedFlow, flowAnim_, thin);
     }
     valveSymbol(dl, xf, -0.2f + (cfg.feedHeater.enabled ? 0.3f : 0.0f), cfg.feedHeater.enabled ? 2.75f : 1.0f, 0.12f, false,
                 feedFlow > 0 ? kWater : kPaperDark, thin);
 
-    // ===== steam main: boiler -> (superheater) -> stop valve -> engine ========
-    const float mainY = 4.7f;
-    const float flowAmt = static_cast<float>(std::clamp(s.regulatorFlow / 0.5, 0.0, 1.0));
-    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
-    const float valveX = 12.3f;
-    if (cfg.firebox.superheater.enabled) {
-        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, 3.6f}, {8.95f, 3.6f}, {8.95f, 3.25f}};
-        pipe(dl, xf, a, 4, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
-        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
-        const ImVec2 b[] = {{9.18f, 3.25f}, {9.18f, 3.45f}, {10.6f, 3.45f}, {10.6f, mainY}, {valveX, mainY}};
-        pipe(dl, xf, b, 5, sh, 0.13f, flowAmt, flowAnim_, thin);
-        callouts_.push_back({3, 9.05f, 1.8f, 7.9f, -1.0f});
-    } else {
-        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, mainY}, {valveX, mainY}};
-        pipe(dl, xf, a, 3, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
+    // ===== steam main: boiler (junction) -> stop valve -> engine ================
+    {
+        const ImVec2 m[] = {{mainX_, mainY}, {valveX, mainY}};
+        pipe(dl, xf, m, 2, mainCol_, 0.13f, flowAmt, flowAnim_, thin);
     }
 
     // ===== engine ============================================================
@@ -634,7 +560,14 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
     const ImU32 exCol = fluid(s.pExhaust, 2.5e5);
     const float exX = lastCylEnd + 0.4f;
     const float cylMid = (cylA0 + cylA1) * 0.5f;
-    if (!s.condensing) {
+    if (!s.condensing && blastX_ > 0.0f) {
+        // locomotive-type boiler: the exhaust goes up the blast pipe and out of its chimney
+        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.25f}, {blastX_, 0.25f}, {blastX_, blastY_}};
+        pipe(dl, xf, e, 4, exCol, 0.16f, flowAmt, flowAnim_, thin);
+        exhaustX_ = smokeX_;
+        exhaustTop_ = smokeTop_;
+        callouts_.push_back({8, (cylMid + blastX_) * 0.5f, 0.25f, 10.6f, -1.6f});
+    } else if (!s.condensing) {
         const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.5f}, {exX, 0.5f}, {exX, apex + 0.6f}};
         pipe(dl, xf, e, 4, exCol, 0.16f, flowAmt, flowAnim_, thin);
         exhaustX_ = exX;
@@ -843,9 +776,445 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         callouts_.push_back({11, wallL + 0.9f, eaves - 0.86f, wallL + 0.6f, eaves - 1.5f});
     }
 
-    // callouts for the boiler house
+}
+
+// ---------------------------------------------------------------------------
+// Boiler drawings. Each sets the particle anchors, the feed inlet and draws the
+// steam pipe(s) up to the junction (mainX_, mainY) of the main steam pipe.
+namespace {
+// gauge glass mounted on a vertical face at x
+void gaugeGlass(ImDrawList* dl, const Xf& xf, float x, float yMid, float waterY, float thin) {
+    box(dl, xf, x - 0.06f, yMid - 0.4f, x + 0.06f, yMid + 0.4f, IM_COL32(235, 240, 245, 255), thin);
+    box(dl, xf, x - 0.06f, yMid - 0.4f, x + 0.06f, std::clamp(waterY, yMid - 0.4f, yMid + 0.4f), kWater, thin);
+}
+// economizer tube bank, warming with the feed it heats
+void econBank(ImDrawList* dl, const Xf& xf, float x0, float y0, float x1, float y1, const Snapshot& s, float thin, bool vertical) {
+    box(dl, xf, x0, y0, x1, y1, IM_COL32(205, 195, 175, 255), thin);
+    const ImU32 c = feedColor(s.feedTempBoiler);
+    if (vertical) {
+        for (float y = y0 + 0.12f; y < y1 - 0.05f; y += 0.16f)
+            dl->AddLine(xf.P(x0 + 0.04f, y), xf.P(x1 - 0.04f, y), c, std::max(2.0f, xf.L(0.06f)));
+    } else {
+        for (float x = x0 + 0.1f; x < x1 - 0.05f; x += 0.14f)
+            dl->AddLine(xf.P(x, y0 + 0.04f), xf.P(x, y1 - 0.04f), c, std::max(2.0f, xf.L(0.06f)));
+    }
+}
+void fan(ImDrawList* dl, const Xf& xf, float x, float y, float r, float angle, float thin) {
+    dl->AddCircleFilled(xf.P(x, y), xf.L(r), kMetal, 20);
+    dl->AddCircle(xf.P(x, y), xf.L(r), kInk, 20, thin);
+    for (int i = 0; i < 4; ++i) {
+        const float a = angle + i * 0.5f * kPiF;
+        dl->AddLine(xf.P(x, y), xf.P(x + 0.8f * r * std::cos(a), y + 0.8f * r * std::sin(a)), kInk, 1.4f);
+    }
+}
+} // namespace
+
+void EngineView::drawBoilerLancashire(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float groundY = 0.0f;
+    const float bcY = 2.0f, bR = 1.05f;
+    const float bx0 = 0.5f, bx1 = 8.5f, shell = 0.07f;
+    const float crownY = (bcY - bR) + static_cast<float>(cfg.boiler.crownSheetLevel) * 2.0f * bR;
+    const float flueR = 0.42f, flueY = crownY - flueR;
+    const float waterY = (bcY - bR) + static_cast<float>(s.levelApparent) * 2.0f * bR;
+    smokeX_ = 9.7f; smokeTop_ = 9.9f;
+    safetyX_ = 3.0f; safetyY_ = bcY + bR + 0.45f;
+    whistleX_ = 5.0f; whistleY_ = bcY + bR + 0.6f;
+    fireX0_ = 0.7f; fireX1_ = 2.6f; fireY0_ = flueY - flueR + 0.08f; fireY1_ = crownY - 0.02f;
+    waterX0_ = bx0; waterX1_ = bx1; waterY0_ = bcY - bR; waterTop_ = waterY;
+    heatX0_ = 0.7f; heatX1_ = 6.5f; heatY0_ = crownY; heatY1_ = crownY + 0.15f;
+    feedInX_ = bx0 + 0.05f; feedInY_ = 2.2f;
+
+    // brick setting with the side flues, downtake and chimney
+    brick(dl, xf, 0.15f, groundY, 8.85f, bcY - 0.1f, thin);
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    box(dl, xf, 0.5f, 0.25f, 8.5f, 0.75f, fromVec(gasCool, 0.75f), thin);            // bottom flue (return gases)
+    box(dl, xf, 8.85f, groundY + 0.25f, 9.25f, 3.2f, fromVec(gasCool, 0.85f), thin);  // downtake
+    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);                    // chimney stack
+    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f); // cap
+    if (cfg.firebox.economizer.enabled) {
+        econBank(dl, xf, 8.88f, 0.3f, 9.22f, 1.5f, s, thin, true);   // Green's economiser in the downtake
+        callouts_.push_back({12, 9.05f, 0.9f, 10.9f, -1.0f});
+    }
+    if (cfg.firebox.superheater.enabled) {
+        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
+        for (int i = 0; i < 4; ++i) {
+            const float y = 1.7f + i * 0.38f;
+            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), kInk, xf.L(0.07f) + 2.0f);
+            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), shc, xf.L(0.07f));
+        }
+    }
+
+    // boiler shell (sectioned plate), steam space, water, furnace flue
+    box(dl, xf, bx0, bcY - bR, bx1, bcY + bR, fluid(s.pBoiler, pMax, 0.85f), 0, kInk, xf.L(0.25f));
+    {
+        const ImVec2 a = xf.P(bx0 + shell, bcY - bR + shell), b = xf.P(bx1 - shell, std::min(waterY, bcY + bR - shell));
+        dl->AddRectFilled(mn(a, b), mx(a, b), kWater);
+        const float amp = 0.01f + 0.018f * static_cast<float>(std::min(1.0, std::max(0.0, s.steamGen)));
+        ImVec2 prev = xf.P(bx0 + shell, waterY);
+        for (float x = bx0 + shell; x <= bx1 - shell; x += 0.12f) {
+            const ImVec2 pt = xf.P(x, waterY + amp * std::sin(x * 5.0f + time_ * 4.0f));
+            dl->AddLine(prev, pt, IM_COL32(60, 95, 140, 255), 1.2f);
+            prev = pt;
+        }
+    }
+    {
+        const ImVec2 a = xf.P(bx0, flueY + flueR), b = xf.P(bx1, flueY - flueR);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.9f), fromVec(gasCool, 0.85f), fromVec(gasCool, 0.85f), fromVec(gasHot, 0.9f));
+        section(dl, xf, bx0, flueY + flueR, bx1, flueY + flueR + shell, kMetal, thin, 3.0f);
+        section(dl, xf, bx0, flueY - flueR - shell, bx1, flueY - flueR, kMetal, thin, 3.0f);
+        const float bedH = std::min(0.25f, static_cast<float>(s.bedMass / 500.0) * 0.6f + 0.04f);
+        const ImVec2 f0 = xf.P(fireX0_, fireY0_ + bedH), f1 = xf.P(fireX1_, fireY0_);
+        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
+        for (float x = fireX0_; x <= fireX1_; x += 0.12f) dl->AddLine(xf.P(x, fireY0_ - 0.06f), xf.P(x, fireY0_), kInk, 1.0f);
+        section(dl, xf, fireX1_, fireY0_, fireX1_ + 0.15f, fireY0_ + 0.35f, kBrick, thin, 4.0f); // bridge wall
+        dl->PushClipRect(mn(a, b), mx(a, b), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+    }
+    dl->PushClipRect(mn(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), mx(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), true);
+    drawParticles(dl, xf, Kind::Bubble, s);
+    dl->PopClipRect();
+    dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), kInk, xf.L(0.25f), 0, lw * 1.3f);
+    dl->AddRect(xf.P(bx0 + shell, bcY + bR - shell), xf.P(bx1 - shell, bcY - bR + shell), kInkSoft, xf.L(0.22f), 0, 1.0f);
+    section(dl, xf, 6.2f, bcY + bR - 0.02f, 6.8f, bcY + bR + 0.35f, kMetal, thin, 4.0f);
+    box(dl, xf, safetyX_ - 0.09f, bcY + bR, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, bcY + bR, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    gaugeGlass(dl, xf, 0.36f, bcY, waterY, thin);
+
+    // steam out of the dome, via the superheater in the downtake
+    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
+    if (cfg.firebox.superheater.enabled) {
+        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, 3.6f}, {8.95f, 3.6f}, {8.95f, 3.25f}};
+        pipe(dl, xf, a, 4, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
+        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
+        const ImVec2 b[] = {{9.18f, 3.25f}, {9.18f, 3.45f}, {10.6f, 3.45f}, {10.6f, mainY}};
+        pipe(dl, xf, b, 4, sh, 0.13f, flowAmt, flowAnim_, thin);
+        mainX_ = 10.6f; mainCol_ = sh;
+        callouts_.push_back({3, 9.05f, 2.4f, 7.9f, -1.0f});
+    } else {
+        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, mainY}};
+        pipe(dl, xf, a, 2, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
+        mainX_ = 6.5f; mainCol_ = boilerSteam;
+    }
     callouts_.push_back({1, 4.0f, bcY + bR, 4.0f, 3.9f});
     callouts_.push_back({2, 1.6f, flueY, 1.6f, -1.0f});
+}
+
+void EngineView::drawBoilerLocomotive(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float groundY = 0.0f;
+    const float bR = 0.8f, bcY = 2.3f;                 // barrel
+    const float fb0 = 0.6f, fb1 = 2.5f;                // firebox (outer wrapper)
+    const float br0 = fb1, br1 = 7.4f;                 // barrel
+    const float sb0 = br1, sb1 = 8.6f;                 // smokebox
+    const float yBot = bcY - bR, yTop = bcY + bR;
+    const float crownY = yBot + static_cast<float>(cfg.boiler.crownSheetLevel) * 2.0f * bR;
+    const float waterY = yBot + static_cast<float>(s.levelApparent) * 2.0f * bR;
+    const float grateY = 0.75f;
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    smokeX_ = 8.0f; smokeTop_ = yTop + 1.1f;
+    safetyX_ = 1.6f; safetyY_ = yTop + 0.45f;
+    whistleX_ = 2.1f; whistleY_ = yTop + 0.55f;
+    fireX0_ = fb0 + 0.25f; fireX1_ = fb1 - 0.2f; fireY0_ = grateY; fireY1_ = crownY - 0.05f;
+    waterX0_ = fb0; waterX1_ = br1; waterY0_ = grateY; waterTop_ = waterY;
+    heatX0_ = fb0 + 0.2f; heatX1_ = br1 - 0.3f; heatY0_ = crownY; heatY1_ = crownY + 0.12f;
+    feedInX_ = fb0; feedInY_ = 1.2f;   // clack valve on the firebox water leg
+    blastX_ = 8.0f; blastY_ = yBot + 0.15f;
+
+    // brick piers and saddles
+    brick(dl, xf, fb0 + 0.1f, groundY, fb1 - 0.1f, 0.45f, thin);
+    for (float x : {4.0f, 6.6f}) brick(dl, xf, x - 0.35f, groundY, x + 0.35f, yBot, thin);
+    brick(dl, xf, sb0 + 0.1f, groundY, sb1 - 0.1f, yBot - 0.05f, thin);
+
+    // water space: outer firebox wrapper + barrel
+    const ImU32 steamSp = fluid(s.pBoiler, pMax, 0.85f);
+    box(dl, xf, fb0, 0.45f, fb1, yTop + 0.1f, steamSp, 0, kInk, xf.L(0.2f));
+    box(dl, xf, br0, yBot, br1, yTop, steamSp, 0);
+    dl->PushClipRect(mn(xf.P(fb0, yTop + 0.1f), xf.P(br1, 0.45f)), mx(xf.P(fb0, yTop + 0.1f), xf.P(br1, 0.45f)), true);
+    box(dl, xf, fb0, 0.45f, fb1, waterY, kWater, 0);
+    box(dl, xf, br0, yBot, br1, waterY, kWater, 0);
+    dl->PopClipRect();
+    // inner firebox (the fire) with the crown sheet
+    const float ib0 = fb0 + 0.18f, ib1 = fb1 - 0.12f;
+    {
+        const ImVec2 a = xf.P(ib0, crownY), b = xf.P(ib1, grateY);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.95f), fromVec(gasHot, 0.9f), fromVec(gasHot, 0.7f), fromVec(gasHot, 0.75f));
+        section(dl, xf, ib0 - 0.06f, grateY, ib0, crownY + 0.06f, IM_COL32(200, 120, 80, 255), thin, 3.0f);   // copper firebox
+        section(dl, xf, ib0, crownY, ib1, crownY + 0.06f, IM_COL32(200, 120, 80, 255), thin, 3.0f);
+        section(dl, xf, ib1, grateY, ib1 + 0.06f, crownY + 0.06f, IM_COL32(200, 120, 80, 255), thin, 3.0f);
+        // brick arch
+        const ImVec2 arch[] = {xf.P(ib1, crownY - 0.55f), xf.P(ib0 + 0.6f, crownY - 0.25f)};
+        dl->AddLine(arch[0], arch[1], kBrick, xf.L(0.12f));
+        const float bedH = std::min(0.25f, static_cast<float>(s.bedMass / 500.0) * 0.6f + 0.04f);
+        const ImVec2 f0 = xf.P(ib0 + 0.05f, grateY + bedH), f1 = xf.P(ib1 - 0.05f, grateY);
+        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
+        for (float x = ib0; x <= ib1; x += 0.12f) dl->AddLine(xf.P(x, grateY - 0.06f), xf.P(x, grateY), kInk, 1.0f);
+        dl->PushClipRect(mn(a, b), mx(a, b), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+    }
+    // fire tubes from the firebox tube plate to the smokebox
+    for (float y = yBot + 0.2f; y < crownY - 0.05f; y += 0.13f) {
+        const ImVec2 a = xf.P(ib1 + 0.06f, y), b = xf.P(br1, y);
+        dl->AddLine(a, b, kInk, std::max(2.0f, xf.L(0.07f)));
+        dl->AddLine(a, b, lerpColor(fromVec(gasHot, 1.0f), fromVec(gasCool, 1.0f), 0.5f), std::max(1.0f, xf.L(0.04f)));
+    }
+    dl->PushClipRect(mn(xf.P(fb0, waterY), xf.P(br1, grateY)), mx(xf.P(fb0, waterY), xf.P(br1, grateY)), true);
+    drawParticles(dl, xf, Kind::Bubble, s);
+    dl->PopClipRect();
+    // shell outlines
+    dl->AddRect(xf.P(fb0, yTop + 0.1f), xf.P(fb1, 0.45f), kInk, xf.L(0.2f), 0, lw * 1.3f);
+    dl->AddRect(xf.P(br0, yTop), xf.P(br1, yBot), kInk, 0, 0, lw * 1.3f);
+    // smokebox, blast pipe and chimney
+    box(dl, xf, sb0, yBot - 0.05f, sb1, yTop + 0.05f, fromVec(gasCool, 0.9f), lw, kInk, xf.L(0.15f));
+    box(dl, xf, 7.82f, yTop + 0.05f, 8.18f, smokeTop_, IM_COL32(70, 66, 60, 255), lw);
+    box(dl, xf, 7.76f, smokeTop_ - 0.1f, 8.24f, smokeTop_, IM_COL32(70, 66, 60, 255), thin);
+    box(dl, xf, 7.94f, yBot, 8.06f, bcY + 0.15f, fluid(s.pExhaust, 2.5e5), thin);   // blast pipe
+    if (cfg.firebox.economizer.enabled) {
+        econBank(dl, xf, sb1, yBot + 0.1f, sb1 + 0.45f, yTop - 0.2f, s, thin, true);
+        callouts_.push_back({12, sb1 + 0.22f, yBot + 0.4f, 10.9f, -1.0f});
+    }
+    // mountings: dome, safety valves on the firebox, whistle, gauge glass on the backhead
+    section(dl, xf, 4.6f, yTop - 0.02f, 5.2f, yTop + 0.38f, kMetal, thin, 4.0f);
+    box(dl, xf, safetyX_ - 0.09f, yTop + 0.1f, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, yTop + 0.1f, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    gaugeGlass(dl, xf, fb0 - 0.08f, crownY + 0.3f, waterY, thin);
+
+    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
+    if (cfg.firebox.superheater.enabled) {
+        // superheater elements in the large flues, header in the smokebox
+        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
+        for (int i = 0; i < 2; ++i) {
+            const float y = crownY - 0.25f - i * 0.13f;
+            dl->AddLine(xf.P(fb1 + 0.3f, y), xf.P(br1, y), shc, std::max(1.5f, xf.L(0.05f)));
+        }
+        const ImVec2 a[] = {{4.9f, yTop + 0.38f}, {4.9f, 3.7f}, {7.6f, 3.7f}, {7.6f, yTop + 0.05f}};
+        pipe(dl, xf, a, 4, boilerSteam, 0.12f, flowAmt, flowAnim_, thin);
+        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
+        const ImVec2 b[] = {{8.45f, yTop + 0.05f}, {8.45f, 3.45f}, {10.6f, 3.45f}, {10.6f, mainY}};
+        pipe(dl, xf, b, 4, sh, 0.12f, flowAmt, flowAnim_, thin);
+        mainX_ = 10.6f; mainCol_ = sh;
+        callouts_.push_back({3, 5.5f, crownY - 0.3f, 7.9f, -1.0f});
+    } else {
+        const ImVec2 a[] = {{4.9f, yTop + 0.38f}, {4.9f, mainY}};
+        pipe(dl, xf, a, 2, boilerSteam, 0.12f, flowAmt, flowAnim_, thin);
+        mainX_ = 4.9f; mainCol_ = boilerSteam;
+    }
+    callouts_.push_back({1, 3.4f, yTop, 3.4f, 3.9f});
+    callouts_.push_back({2, 1.0f, grateY + 0.3f, 1.6f, -1.0f});
+}
+
+void EngineView::drawBoilerScotch(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float groundY = 0.0f;
+    const float bR = 1.5f, bcY = 2.05f;                // shell drawn a little smaller than the 1.7 m model radius
+    const float back = 2.6f, front = 6.6f;             // shell ends (fire door at the front, right)
+    const float yBot = bcY - bR, yTop = bcY + bR;
+    const float crownY = yBot + static_cast<float>(cfg.boiler.crownSheetLevel) * 2.0f * bR;
+    const float waterY = yBot + static_cast<float>(s.levelApparent) * 2.0f * bR;
+    const float furnR = 0.48f, furnY = yBot + 0.75f;   // corrugated furnace
+    const float cc0 = back + 0.15f, cc1 = back + 0.95f; // wet-back combustion chamber
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    smokeX_ = 9.7f; smokeTop_ = 9.9f;
+    safetyX_ = 3.6f; safetyY_ = yTop + 0.45f;
+    whistleX_ = 5.6f; whistleY_ = yTop + 0.55f;
+    fireX0_ = front - 1.3f; fireX1_ = front - 0.1f; fireY0_ = furnY - furnR + 0.1f; fireY1_ = furnY + furnR - 0.05f;
+    waterX0_ = back; waterX1_ = front; waterY0_ = yBot; waterTop_ = waterY;
+    heatX0_ = back + 0.3f; heatX1_ = front - 0.3f; heatY0_ = crownY; heatY1_ = crownY + 0.12f;
+    feedInX_ = back + 0.03f; feedInY_ = bcY + 0.4f;
+
+    // cradles
+    for (float x : {back + 0.7f, front - 0.7f}) brick(dl, xf, x - 0.4f, groundY, x + 0.4f, yBot + 0.35f, thin);
+    // shell with water
+    box(dl, xf, back, yBot, front, yTop, fluid(s.pBoiler, pMax, 0.85f), 0, kInk, xf.L(0.6f));
+    dl->PushClipRect(mn(xf.P(back, waterY), xf.P(front, yBot)), mx(xf.P(back, waterY), xf.P(front, yBot)), true);
+    box(dl, xf, back, yBot, front, waterY, kWater, 0, kWater, xf.L(0.6f));
+    dl->PopClipRect();
+    // furnace (corrugated) from the front to the combustion chamber
+    {
+        const ImVec2 a = xf.P(cc1, furnY + furnR), b = xf.P(front, furnY - furnR);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.8f), fromVec(gasHot, 0.95f), fromVec(gasHot, 0.95f), fromVec(gasHot, 0.8f));
+        for (float x = cc1; x < front; x += 0.18f) {   // corrugations
+            dl->AddLine(xf.P(x, furnY + furnR), xf.P(x + 0.09f, furnY + furnR + 0.05f), kInk, 1.0f);
+            dl->AddLine(xf.P(x + 0.09f, furnY + furnR + 0.05f), xf.P(x + 0.18f, furnY + furnR), kInk, 1.0f);
+            dl->AddLine(xf.P(x, furnY - furnR), xf.P(x + 0.09f, furnY - furnR - 0.05f), kInk, 1.0f);
+            dl->AddLine(xf.P(x + 0.09f, furnY - furnR - 0.05f), xf.P(x + 0.18f, furnY - furnR), kInk, 1.0f);
+        }
+        const float bedH = std::min(0.22f, static_cast<float>(s.bedMass / 500.0) * 0.5f + 0.04f);
+        const ImVec2 f0 = xf.P(fireX0_, fireY0_ + bedH), f1 = xf.P(fireX1_, fireY0_);
+        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
+        dl->PushClipRect(mn(a, b), mx(a, b), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+    }
+    // wet-back combustion chamber
+    {
+        const ImVec2 a = xf.P(cc0, crownY), b = xf.P(cc1, furnY - furnR);
+        const ImU32 mid = lerpColor(fromVec(gasHot, 0.9f), fromVec(gasCool, 0.9f), 0.35f);
+        dl->AddRectFilled(mn(a, b), mx(a, b), mid);
+        dl->AddRect(mn(a, b), mx(a, b), kInk, 0, 0, lw);
+    }
+    // return tubes (second pass) from the chamber back to the front smokebox
+    for (float y = furnY + furnR + 0.2f; y < crownY - 0.03f; y += 0.12f) {
+        const ImVec2 a = xf.P(cc1, y), b = xf.P(front, y);
+        dl->AddLine(a, b, kInk, std::max(2.0f, xf.L(0.06f)));
+        dl->AddLine(a, b, lerpColor(fromVec(gasHot, 1.0f), fromVec(gasCool, 1.0f), 0.65f), std::max(1.0f, xf.L(0.035f)));
+    }
+    dl->PushClipRect(mn(xf.P(back, waterY), xf.P(front, yBot)), mx(xf.P(back, waterY), xf.P(front, yBot)), true);
+    drawParticles(dl, xf, Kind::Bubble, s);
+    dl->PopClipRect();
+    dl->AddRect(xf.P(back, yTop), xf.P(front, yBot), kInk, xf.L(0.6f), 0, lw * 1.3f);
+    // front smokebox and uptake to the chimney
+    box(dl, xf, front, furnY + furnR + 0.1f, front + 0.7f, crownY + 0.35f, fromVec(gasCool, 0.9f), lw);
+    box(dl, xf, front + 0.15f, crownY + 0.35f, front + 0.55f, 3.75f, fromVec(gasCool, 0.85f), thin);
+    box(dl, xf, front + 0.15f, 3.35f, 9.25f, 3.75f, fromVec(gasCool, 0.85f), thin);
+    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);
+    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f);
+    if (cfg.firebox.economizer.enabled) {
+        econBank(dl, xf, 7.9f, 3.38f, 9.2f, 3.72f, s, thin, false);
+        callouts_.push_back({12, 8.6f, 3.4f, 10.9f, -1.0f});
+    }
+    // forced-draught fan blowing into the ash pit under the furnace
+    fan(dl, xf, front + 0.75f, 0.45f, 0.3f, static_cast<float>(time_ * 25.0 * std::min(1.0, s.fanPower / 3000.0)), thin);
+    { const ImVec2 d[] = {{front + 0.45f, 0.45f}, {front - 0.2f, 0.45f}, {front - 0.2f, furnY - furnR}};
+      pipe(dl, xf, d, 3, IM_COL32(210, 205, 195, 255), 0.18f, static_cast<float>(std::min(1.0, s.airFlow)), flowAnim_, thin); }
+    // mountings
+    section(dl, xf, 4.3f, yTop - 0.02f, 4.9f, yTop + 0.3f, kMetal, thin, 4.0f);
+    box(dl, xf, safetyX_ - 0.09f, yTop - 0.1f, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, yTop - 0.1f, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    gaugeGlass(dl, xf, front + 0.08f, crownY + 0.55f, waterY, thin);
+
+    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
+    if (cfg.firebox.superheater.enabled) {
+        // superheater loops in the smokebox
+        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
+        for (int i = 0; i < 4; ++i) {
+            const float y = furnY + furnR + 0.3f + i * 0.2f;
+            dl->AddLine(xf.P(front + 0.1f, y), xf.P(front + 0.6f, y), shc, std::max(1.5f, xf.L(0.05f)));
+        }
+        const ImVec2 a[] = {{4.6f, yTop + 0.3f}, {4.6f, 4.05f}, {front + 0.9f, 4.05f}, {front + 0.9f, crownY}, {front + 0.6f, crownY}};
+        pipe(dl, xf, a, 5, boilerSteam, 0.12f, flowAmt, flowAnim_, thin);
+        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
+        const ImVec2 b[] = {{front + 0.6f, furnY + furnR + 0.3f}, {front + 1.1f, furnY + furnR + 0.3f}, {front + 1.1f, 3.1f}, {10.6f, 3.1f}, {10.6f, mainY}};
+        pipe(dl, xf, b, 5, sh, 0.12f, flowAmt, flowAnim_, thin);
+        mainX_ = 10.6f; mainCol_ = sh;
+        callouts_.push_back({3, front + 0.35f, furnY + furnR + 0.5f, 7.9f, -1.0f});
+    } else {
+        const ImVec2 a[] = {{4.6f, yTop + 0.3f}, {4.6f, mainY}};
+        pipe(dl, xf, a, 2, boilerSteam, 0.12f, flowAmt, flowAnim_, thin);
+        mainX_ = 4.6f; mainCol_ = boilerSteam;
+    }
+    callouts_.push_back({1, back + 0.4f, yTop - 0.3f, 1.6f, 3.9f});
+    callouts_.push_back({2, front - 0.6f, furnY - furnR, 4.2f, -1.0f});
+}
+
+void EngineView::drawBoilerWaterTube(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float groundY = 0.0f;
+    const float set0 = 0.3f, set1 = 8.5f, setTop = 2.95f;   // brick setting
+    const float dR = 0.5f, dY = 3.42f, d0 = 0.9f, d1 = 7.4f; // steam drum
+    const float waterY = (dY - dR) + static_cast<float>(s.levelApparent) * 2.0f * dR;
+    const float fh = 1.05f, rh = 7.7f;                       // front / rear headers
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    smokeX_ = 9.7f; smokeTop_ = 9.9f;
+    safetyX_ = 3.2f; safetyY_ = dY + dR + 0.4f;
+    whistleX_ = 4.6f; whistleY_ = dY + dR + 0.5f;
+    fireX0_ = 1.4f; fireX1_ = 4.2f; fireY0_ = 0.45f; fireY1_ = 1.3f;
+    waterX0_ = d0; waterX1_ = d1; waterY0_ = dY - dR; waterTop_ = waterY;
+    heatX0_ = d0 + 0.3f; heatX1_ = d1 - 0.3f; heatY0_ = dY - dR + 0.05f; heatY1_ = dY - dR + 0.2f;
+    feedInX_ = d0 - 0.05f; feedInY_ = dY;
+
+    // brick setting (sectioned) with the furnace and gas passes inside
+    brick(dl, xf, set0, groundY, set1, setTop, thin);
+    {
+        const ImVec2 a = xf.P(set0 + 0.3f, setTop - 0.15f), b = xf.P(set1 - 0.3f, 0.35f);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.85f), fromVec(gasCool, 0.85f), fromVec(gasCool, 0.8f), fromVec(gasHot, 0.9f));
+    }
+    // chain-grate stoker under the front of the tubes
+    {
+        const float bedH = std::min(0.22f, static_cast<float>(s.bedMass / 500.0) * 0.5f + 0.04f);
+        const ImVec2 f0 = xf.P(fireX0_, fireY0_ + bedH), f1 = xf.P(fireX1_, fireY0_);
+        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
+        for (float x = fireX0_; x <= fireX1_; x += 0.2f) {
+            const float o = std::fmod(time_ * 0.05f, 0.2f);
+            dl->AddCircle(xf.P(x + o, fireY0_ - 0.06f), 2.0f, kInk, 6, 1.0f);
+        }
+        dl->PushClipRect(mn(xf.P(set0 + 0.3f, 1.4f), xf.P(set1 - 0.3f, 0.35f)), mx(xf.P(set0 + 0.3f, 1.4f), xf.P(set1 - 0.3f, 0.35f)), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+    }
+    // inclined tube bank between the headers (always full of water, heated from below)
+    const ImU32 tubeCol = lerpColor(kWater, IM_COL32(150, 190, 220, 255), 0.3f);
+    for (int i = 0; i < 6; ++i) {
+        const float yF = 2.45f - i * 0.17f, yR = 1.65f - i * 0.17f;
+        dl->AddLine(xf.P(fh, yF), xf.P(rh, yR), kInk, std::max(2.5f, xf.L(0.08f)));
+        dl->AddLine(xf.P(fh, yF), xf.P(rh, yR), tubeCol, std::max(1.5f, xf.L(0.05f)));
+    }
+    section(dl, xf, fh - 0.12f, 1.45f, fh + 0.05f, 2.6f, kMetal, thin, 3.0f);   // sinuous front header
+    section(dl, xf, rh - 0.05f, 0.65f, rh + 0.12f, 1.8f, kMetal, thin, 3.0f);   // rear header
+    // baffles making three gas passes
+    for (float x : {3.2f, 5.6f}) {
+        dl->AddLine(xf.P(x, 0.9f + (x - fh) * -0.12f), xf.P(x, setTop - 0.2f), kBrick, std::max(2.0f, xf.L(0.08f)));
+    }
+    // risers / downcomer to the drum
+    {
+        const ImVec2 r1[] = {{fh - 0.03f, 2.6f}, {fh - 0.03f, dY - dR}};
+        pipe(dl, xf, r1, 2, kWater, 0.1f, 0.0f, flowAnim_, thin);
+        const ImVec2 r2[] = {{rh + 0.03f, 1.8f}, {rh + 0.03f, dY}, {d1, dY}};
+        pipe(dl, xf, r2, 3, kWater, 0.1f, 0.0f, flowAnim_, thin);
+    }
+    // steam drum
+    box(dl, xf, d0, dY - dR, d1, dY + dR, fluid(s.pBoiler, pMax, 0.85f), 0, kInk, xf.L(dR));
+    dl->PushClipRect(mn(xf.P(d0, waterY), xf.P(d1, dY - dR)), mx(xf.P(d0, waterY), xf.P(d1, dY - dR)), true);
+    box(dl, xf, d0, dY - dR, d1, dY + dR, kWater, 0, kWater, xf.L(dR));
+    drawParticles(dl, xf, Kind::Bubble, s);
+    dl->PopClipRect();
+    dl->AddRect(xf.P(d0, dY + dR), xf.P(d1, dY - dR), kInk, xf.L(dR), 0, lw * 1.3f);
+    // gas outlet, economizer and chimney
+    box(dl, xf, set1, 0.3f, set1 + 0.75f, 2.5f, fromVec(gasCool, 0.85f), thin);
+    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);
+    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f);
+    if (cfg.firebox.economizer.enabled) {
+        econBank(dl, xf, set1 + 0.05f, 0.5f, set1 + 0.7f, 2.3f, s, thin, true);
+        callouts_.push_back({12, set1 + 0.4f, 1.4f, 10.9f, -1.0f});
+    }
+    fan(dl, xf, 0.0f, 0.35f, 0.28f, static_cast<float>(time_ * 25.0 * std::min(1.0, s.fanPower / 3000.0)), thin);
+    // mountings
+    box(dl, xf, safetyX_ - 0.09f, dY + dR - 0.05f, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, dY + dR - 0.05f, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    gaugeGlass(dl, xf, d0 - 0.12f, dY, waterY, thin);
+
+    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
+    if (cfg.firebox.superheater.enabled) {
+        // superheater loops between the drum and the first gas pass
+        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
+        for (int i = 0; i < 3; ++i) {
+            const float y = 2.62f + i * 0.09f;
+            dl->AddLine(xf.P(1.6f, y), xf.P(3.0f, y), shc, std::max(1.5f, xf.L(0.05f)));
+        }
+        const ImVec2 a[] = {{6.0f, dY + dR}, {6.0f, 4.15f}, {2.3f, 4.15f}, {2.3f, 2.8f}};
+        pipe(dl, xf, a, 4, boilerSteam, 0.11f, flowAmt, flowAnim_, thin);
+        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
+        const ImVec2 b[] = {{1.7f, 2.8f}, {1.7f, 2.95f}, {0.6f, 2.95f}, {0.6f, 3.98f}, {7.9f, 3.98f}, {7.9f, mainY}};
+        pipe(dl, xf, b, 6, sh, 0.11f, flowAmt, flowAnim_, thin);
+        mainX_ = 7.9f; mainCol_ = sh;
+        callouts_.push_back({3, 2.4f, 2.7f, 7.9f, -1.0f});
+    } else {
+        const ImVec2 a[] = {{6.4f, dY + dR}, {6.4f, mainY}};
+        pipe(dl, xf, a, 2, boilerSteam, 0.11f, flowAmt, flowAnim_, thin);
+        mainX_ = 6.4f; mainCol_ = boilerSteam;
+    }
+    callouts_.push_back({1, 5.0f, dY - dR, 5.6f, -1.0f});
+    callouts_.push_back({2, 2.6f, fireY0_ + 0.1f, 1.6f, -1.0f});
+}
+
+void EngineView::drawBoilerOnceThrough(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
+    drawBoilerWaterTube(dl, xf, s, cfg, mainY, flowAmt);   // replaced by the tower boiler drawing
 }
 
 // ---------------------------------------------------------------------------
@@ -854,13 +1223,17 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     const ImVec2 k0 = xf.P(-1.9f, 10.9f);
     const float fs = std::clamp(xf.s * 0.42f, 10.0f, ImGui::GetFontSize());
     const float lh = fs * 1.25f;
-    char rows[13][96];
+    char rows[16][96];
     int n = 0;
     auto add = [&](const char* fmt, auto... args) { std::snprintf(rows[n], sizeof rows[n], fmt, args...); ++n; };
-    if (cfg.boilerCount > 1)
-        add(" 1  %d boilers (battery) %.1f bar, %.0f C", cfg.boilerCount, (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
-    else
-        add(" 1  Lancashire boiler   %.1f bar, %.0f C", (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
+    {
+        const char* bn = cfg.boilerType == BoilerType::Lancashire ? "Lancashire boiler" :
+                         cfg.boilerType == BoilerType::Locomotive ? "Loco-type boiler" :
+                         cfg.boilerType == BoilerType::ScotchMarine ? "Scotch boiler" :
+                         cfg.boilerType == BoilerType::WaterTube ? "Water-tube boiler" : "Once-through";
+        if (cfg.boilerCount > 1) add(" 1  %d x %-15s%.1f bar", cfg.boilerCount, bn, (s.pBoiler - kPatm) / 1e5);
+        else add(" 1  %-19s%.1f bar, %.0f C", bn, (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
+    }
     add(" 2  Furnace             %.0f C, %.0f kg/h coal", s.gasTemp - 273.15, s.burnRate * 3600.0);
     if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
     add(" 4  Stop valve/governor %.0f %% open", s.effectiveRegulator * 100.0);
@@ -876,6 +1249,7 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     if (cfg.feedHeater.enabled) add(" 9  Feed heater         feed %.0f C", s.feedTemp - 273.15);
     add("10  Alternator          %.0f kW, %.2f Hz, %.0f V", s.genPower / 1e3, s.genFreq, s.genVoltage);
     add("11  Lamps               %s", s.breakerClosed && s.controls.lamps ? "lit" : "off");
+    if (cfg.firebox.economizer.enabled) add("12  Economizer          feed %.0f C", s.feedTempBoiler - 273.15);
 
     float w = 0;
     for (int i = 0; i < n; ++i) w = std::max(w, ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, rows[i]).x);

@@ -29,6 +29,8 @@ struct BoilerConfig {
     double crownSheetLevel  = 0.52;   // level fraction below which the crown sheet is uncovered
     double bubbleResidence  = 0.8;    // s, swell model time constant
     double feedTemperature  = 288.15; // K
+    double extraWaterVolume = 0.0;    // m^3 always full of water (tubes, headers of a water-tube boiler)
+    double maxPressureGauge = 16.0e5; // Pa, design limit of the shell / drum
 };
 
 struct SafetyValveState {

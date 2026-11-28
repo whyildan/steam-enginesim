@@ -55,6 +55,8 @@ struct Snapshot {
     double gasTemp = 0, burnRate = 0, heatRelease = 0, heatToWater = 0, bedMass = 0, airExcess = 1, stackTemp = 0, airFlow = 0;
     double firingActual = 0;
     double superheat = 0, steamTemp = 0, superheatPower = 0;
+    BoilerType boilerType = BoilerType::Lancashire;
+    double econPower = 0, fanPower = 0, combustionEff = 0, feedTempBoiler = 0, netPower = 0;
     // steam path
     double pChest = 0, tChest = 0, pReceiver = 0, pExhaust = 0, regulatorFlow = 0, exhaustFlow = 0, exhaustJetVel = 0;
     double whistleFlow = 0, drainFlow = 0, injectorFeed = 0, feedTemp = 0, feedValveActual = 0;

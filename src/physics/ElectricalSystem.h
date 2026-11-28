@@ -42,6 +42,7 @@ const char* tripReasonText(TripReason r);
 struct ElectricalInputs {
     double demandKw = 0.0;
     double demandPf = 0.9;
+    double stationKw = 0.0;          // station service (draught fans, motors)
     bool lamps = false, heater = false, motor = false;
     int closeCmd = 0, openCmd = 0;   // monotonic counters (edge = command)
 };

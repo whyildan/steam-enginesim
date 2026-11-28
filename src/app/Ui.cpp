@@ -289,6 +289,29 @@ void Ui::setupPanel() {
     ImGui::SetNextItemWidth(-1);
     if (ImGui::Combo("##layout", &layout, layouts, 3)) c.layout = static_cast<Layout>(layout);
 
+    ImGui::SeparatorText("Boiler");
+    {
+        int bt = static_cast<int>(c.boilerType);
+        const char* bts[] = {"Lancashire", "Locomotive-type", "Scotch marine (3-pass)", "Water-tube (Babcock & Wilcox)",
+                             "Once-through (Benson)"};
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##boiler", &bt, bts, kBoilerTypeCount)) {
+            const double firing = c.firebox.maxFiringRate;
+            applyBoilerType(c, static_cast<BoilerType>(bt));
+            c.firebox.maxFiringRate = firing;
+        }
+        double lo, hi;
+        boilerEfficiencyRange(c.boilerType, lo, hi);
+        const char* dr = c.firebox.draught == Draught::Chimney ? "chimney draught"
+                         : c.firebox.draught == Draught::Blast ? "blast-pipe draught (fan when condensing)" : "forced draught fans";
+        ImGui::TextDisabled("  efficiency %.0f-%.0f %%, max %.0f bar, %s", lo * 100, hi * 100,
+                            c.boiler.maxPressureGauge / 1e5, dr);
+        helpMarker("Lancashire: huge water store, slow, cheap. Locomotive-type: small and quick to steam, blast-pipe "
+                   "draught, efficiency falls when forced (Fry). Scotch marine: 3 gas passes, wet back, forced draught. "
+                   "Water-tube: drum over an inclined tube bank, high pressure, stoker, economizer. Once-through: no drum, "
+                   "supercritical - needs a turbine.");
+    }
+
     ImGui::SeparatorText("Upgrades");
     ImGui::Checkbox("Superheater", &c.firebox.superheater.enabled);
     if (c.firebox.superheater.enabled) { ImGui::SameLine(); ImGui::SetNextItemWidth(120); float sz = static_cast<float>(c.firebox.superheater.size); if (ImGui::SliderFloat("size", &sz, 0.1f, 1.5f)) c.firebox.superheater.size = sz; }
@@ -301,6 +324,7 @@ void Ui::setupPanel() {
         inD("Condenser UA (kW/K)", ua, 5, "%.0f");
         c.condenser.UA = std::clamp(ua, 5.0, 300.0) * 1000.0;
     }
+    ImGui::Checkbox("Economizer (flue gas heats the feed)", &c.firebox.economizer.enabled);
     ImGui::Checkbox("Feedwater heater", &c.feedHeater.enabled);
     if (c.feedHeater.enabled) { ImGui::SameLine(); ImGui::SetNextItemWidth(120); float e = static_cast<float>(c.feedHeater.effectiveness); if (ImGui::SliderFloat("eff.", &e, 0.2f, 0.95f)) c.feedHeater.effectiveness = e; }
 
@@ -339,7 +363,9 @@ void Ui::setupPanel() {
     ImGui::SeparatorText("Boiler & engine");
     double setBar = c.boiler.safetySetGauge / 1e5;
     inD("Safety valve (bar g)", setBar, 0.5, "%.1f");
-    c.boiler.safetySetGauge = std::clamp(setBar, 2.0, 25.0) * 1e5;
+    c.boiler.safetySetGauge = std::clamp(setBar * 1e5, 2.0e5, c.maxSafetyGauge());
+    if (c.boiler.safetySetGauge >= c.maxSafetyGauge() - 1.0)
+        ImGui::TextDisabled("  limit: %s", c.boiler.maxPressureGauge > c.maxSafetyGauge() ? "piston engines ~60 bar" : "boiler design");
     double fire = c.firebox.maxFiringRate * 3600.0;
     inD("Max firing (kg/h coal)", fire, 20, "%.0f");
     c.firebox.maxFiringRate = std::clamp(fire, 50.0, 5000.0) / 3600.0;
@@ -383,7 +409,7 @@ void Ui::setupPanel() {
                            "Real engines ran at 2-5 m/s; 500 rpm needs a stroke of ~0.25-0.3 m and forced lubrication.");
     ImGui::PopStyleColor();
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%d Lancashire boiler%s, feed pump %.1f kg/s", sc.boilerCount,
+    ImGui::TextWrapped("%d x %s boiler%s, feed pump %.1f kg/s", sc.boilerCount, boilerTypeName(sc.boilerType),
                        sc.boilerCount > 1 ? "s in battery" : "", sc.injectorFlow);
     ImGui::TextWrapped("Stop valve %.0f mm, exhaust %.0f mm, ports %.0f x %.0f mm",
                        std::sqrt(sc.regulatorArea * 4.0 / kPi) * 1000.0, std::sqrt(sc.exhaustPipeArea * 4.0 / kPi) * 1000.0,
@@ -507,6 +533,10 @@ void Ui::energyPanel() {
         row("Coal burnt", "%.1f kg", s.coalTotal);
         row("Make-up water", "%.0f kg", s.waterTotal);
         row("Boiler efficiency", "%.0f %%", s.boilerEff * 100.0);
+        row("Combustion efficiency", "%.0f %%", s.combustionEff * 100.0);
+        if (s.econPower > 1.0) row("Economizer (feed in)", "%.0f kW", s.econPower / 1e3);
+        if (s.fanPower > 1.0) row("Draught fans (station load)", "%.1f kW", s.fanPower / 1e3);
+        row("Stack temperature", "%.0f C", s.stackTemp - 273.15);
         row("Generator losses", "%.1f kW", s.genLoss / 1e3);
         row("Cylinder condensation", "%.0f kg/h", s.cylCondensation * 3600.0);
         row("Steam temperature", "%.0f C", s.steamTemp - 273.15);

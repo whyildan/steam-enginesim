@@ -14,13 +14,19 @@ namespace {
 // in steady state. The boiler stores so much heat that a plant run of a few minutes
 // never reaches thermal equilibrium, so the coal rate is evaluated from the steam
 // actually used and the furnace model at equilibrium.
-double steadyCoal(const FireboxConfig& fc, double heatNeed, double waterT, double steamFlow) {
+double steadyCoal(const FireboxConfig& fc, double heatNeed, double waterT, double steamFlow,
+                  double feedTemp, double exhaustFlow) {
     auto heatAt = [&](double firing, double& burn) {
         Firebox f(fc);
+        FireboxInputs in{firing, 1.0, waterT, steamFlow};
+        in.exhaustFlow = exhaustFlow;
+        in.feedFlow = steamFlow;
+        in.feedTemp = feedTemp;
+        in.feedMaxTemp = waterT - 15.0;
         double q = 0;
-        for (int i = 0; i < 40000; ++i) q = f.step(0.01, {firing, 1.0, waterT, steamFlow}); // 400 s
+        for (int i = 0; i < 150000; ++i) q = f.step(0.01, in); // 1500 s (brickwork settles slowly)
         burn = f.burnRate();
-        return q + f.superheatPower();
+        return q + f.superheatPower() + f.economizerPower();
     };
     double lo = 0.0, hi = 1.0, burn = 0.0;
     if (heatAt(hi, burn) < heatNeed) return -1.0; // beyond the furnace's capacity
@@ -88,7 +94,7 @@ BenchResult runBench(const EngineConfig& cfgIn, const BenchOptions& opt) {
         e.step(opt.dt, c);
         everClosed = everClosed || e.electrical().closed();
         if (t > opt.seconds - opt.window && i % sampleEvery == 0) {
-            sumP += e.alternator().powerW();
+            sumP += e.alternator().powerW() - e.firebox().fanPower();
             sumF += e.alternator().frequency();
             fMin = std::min(fMin, e.alternator().frequency());
             sumSteam += e.steamToEngine();
@@ -113,7 +119,8 @@ BenchResult runBench(const EngineConfig& cfgIn, const BenchOptions& opt) {
         r.indicatedKw = sumInd / samples / 1000.0;
         Snapshot s0;
         e.fillSnapshot(s0);
-        const double coal = steadyCoal(cfg.firebox, sumHeat / samples, s0.tBoiler, steam);
+        const double coal = steadyCoal(cfg.firebox, sumHeat / samples, s0.tBoiler, steam, s0.feedTemp,
+                                       cfg.condenser.enabled ? -1.0 : steam);
         r.boilerLimited = coal < 0.0;
         if (r.kWe > 1.0) {
             r.steamRate = steam * 3600.0 / r.kWe;
