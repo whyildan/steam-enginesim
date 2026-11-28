@@ -47,6 +47,7 @@ private:
     void drawMill(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
     void drawCylinderInset(ImDrawList* dl, ImVec2 p0, ImVec2 size, const Snapshot& s,
                            const EngineConfig& cfg, int cyl);
+    void drawFeed(ImDrawList* dl, const Xf& xf, const Snapshot& s, const ImVec2* pts, int n);
     void drawWheel(ImDrawList* dl, const Xf& xf, float cx, float cy, float r, float angle, int spokes, ImU32 col);
 
     std::vector<Particle> parts_;

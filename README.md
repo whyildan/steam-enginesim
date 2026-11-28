@@ -39,9 +39,11 @@ build\Release\steamsim.exe --play --preset mill  # play the demo live, no window
 | Up / Down | Regulator (throttle) |
 | Left / Right | Reverser / cut-off (locomotive: through mid gear into reverse) |
 | Space | Whistle (hold). The *Valve opening* slider makes it "quill". |
-| Q / E | Firing rate |
+| Q / E | Firing rate (coal fed) |
+| R / F | Ashpan / flue damper (combustion air) |
 | B / N | Brake (locomotive) / mill load |
-| I | Injector / feed pump |
+| I | Injector / feed pump on/off |
+| Z / X | Water feed valve (how much water goes in) |
 | C | Cylinder drain cocks |
 | G | Watt governor (mill) |
 | S | Sanding (locomotive) |
@@ -50,7 +52,8 @@ Things to try:
 - Open the regulator wide in full gear on a **wet rail** to make the wheels slip.
 - Notch the reverser back as speed rises. The beats get softer, the p-V diagram gets slimmer, and steam use drops.
 - Fire hard with the regulator shut until the **safety valve** lifts.
-- Run the injector to see the level rise and the pressure fall.
+- Run the injector and set the water feed valve to balance the evaporation. Too much water drops the pressure; too little uncovers the crown sheet (LOW WATER).
+- Damp the fire with the damper, then open it again: the unburnt coal flares up.
 - Overfire with little air to get **black smoke**.
 - On the mill engine, step the load and watch the **governor** balls move and the throttle hunt.
 
@@ -58,7 +61,7 @@ Things to try:
 
 ### Physics (`src/physics`)
 - **SteamTables:** IAPWS-IF97 Region 4 saturation line plus interpolated saturated-property tables.
-- **Firebox:** fuel bed, air-limited combustion, and a firebox gas energy balance. Heat reaches the water by firebox radiation (εσA(Tg⁴−Tw⁴)) and fire-tube convection (ε-NTU). Draft comes from the chimney, the blower and the exhaust ejector, giving the locomotive's "harder it works, harder it draws" feedback.
+- **Firebox:** fresh coal ignites with a lag and burns as fast as the air allows (the damper throttles the air); excess coal piles up unburnt and burns off later, and a firebox gas energy balance. Heat reaches the water by firebox radiation (εσA(Tg⁴−Tw⁴)) and fire-tube convection (ε-NTU). Draft comes from the chimney, the blower and the exhaust ejector, giving the locomotive's "harder it works, harder it draws" feedback.
 - **Boiler:** Åström-Bell lumped two-phase model with states M and U. Each step solves for pressure and water volume, with metal heat capacity. It includes swell/shrink, a pop safety valve with blowdown (Napier-consistent flow), the feedwater cooling effect and low-water/priming warnings.
 - **Cylinder:** double-acting, with an ideal-gas control volume for each end. A D slide valve on an eccentric (lap, lead, exhaust lap, variable travel = cut-off) gives the valve-diagram port areas. Slider-crank volumes and wall heat exchange are included. Torque comes from virtual work.
 - **Drivetrain:** locomotive wheelset with a creep/adhesion law (emergent wheel slip), Davis train resistance, grade and brakes. Mill: flywheel, load and a second-order Watt governor.

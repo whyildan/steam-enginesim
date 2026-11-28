@@ -31,7 +31,8 @@ ControlState scenarioControls(EngineType type, double t) {
         // mill: hooter, open the stop valve gradually with drain cocks open,
         // governor takes over, load steps.
         c.firing = 0.6f;
-        c.blower = 0.6f;
+        c.blower = 0.0f;
+        c.damper = 0.6f;
         c.whistle = within(t, 1.0, 4.0) ? 1.0f : 0.0f;
         c.regulator = ramp(t, 5.0, 12.0, 0.0f, 1.0f);
         c.reverser = 0.6f;

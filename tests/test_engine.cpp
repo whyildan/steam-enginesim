@@ -124,3 +124,32 @@ TEST_CASE("Mill engine governor holds speed") {
     CHECK(rpm1 < 100.0);
     CHECK(std::abs(rpm2 - rpm1) < 15.0);
 }
+
+TEST_CASE("Water feed valve sets injector delivery") {
+    Engine e(Presets::locomotive());
+    ControlState c;
+    c.injector = true;
+    c.feedValve = 0.5f;
+    run(e, c, 0.01);
+    Snapshot s;
+    e.fillSnapshot(s);
+    CHECK(s.injectorFeed == doctest::Approx(0.5 * e.config().injectorFlow));
+    c.feedValve = 0.0f;
+    run(e, c, 0.01);
+    e.fillSnapshot(s);
+    CHECK(s.injectorFeed == doctest::Approx(0.0));
+}
+
+TEST_CASE("Damper damps the fire, firing rate feeds it") {
+    auto heatAfter = [](float firing, float damper) {
+        Firebox f;
+        for (int i = 0; i < 120000; ++i) f.step(1e-3, {firing, 0.5, 0.0, 450.0, damper});
+        return f.heatRelease();
+    };
+    const double open = heatAfter(0.3f, 1.0f);
+    const double shut = heatAfter(0.3f, 0.2f);
+    const double light = heatAfter(0.05f, 1.0f);
+    MESSAGE("heat release MW: open " << open / 1e6 << ", damper 0.2 " << shut / 1e6 << ", light firing " << light / 1e6);
+    CHECK(shut < 0.5 * open);
+    CHECK(light < 0.7 * open);
+}

@@ -34,7 +34,7 @@ void helpMarker(const char* text) {
 Ui::Ui(Simulator& sim, AudioDevice& audio, const EngineConfig& cfg, bool demo)
     : sim_(sim), audio_(audio), cfg_(cfg), editCfg_(cfg), demo_(demo) {
     presetIdx_ = cfg.type == EngineType::Locomotive ? 0 : 1;
-    if (cfg.type == EngineType::Stationary) { ctl_.reverser = 0.6f; ctl_.brake = 0.25f; ctl_.blower = 0.6f; ctl_.firing = 0.6f; }
+    if (cfg.type == EngineType::Stationary) { ctl_.reverser = 0.6f; ctl_.brake = 0.25f; ctl_.blower = 0.0f; ctl_.damper = 0.6f; ctl_.firing = 0.6f; }
     mix_ = sim_.mix();
     scope_.assign(4096, 0.0f);
     applyControls();
@@ -54,7 +54,8 @@ void Ui::loadPreset(int idx) {
     if (cfg_.type == EngineType::Stationary) {
         ctl_.reverser = 0.6f;
         ctl_.brake = 0.25f;
-        ctl_.blower = 0.6f;
+        ctl_.blower = 0.0f;
+        ctl_.damper = 0.6f;
         ctl_.firing = 0.6f;
     }
     sim_.requestEngine(cfg_);
@@ -88,6 +89,8 @@ void Ui::handleKeys(float dt) {
     adj(ctl_.reverser, 0.6f, -1.0f, 1.0f, ImGuiKey_RightArrow, ImGuiKey_LeftArrow);
     adj(ctl_.firing, 0.4f, 0.0f, 1.0f, ImGuiKey_E, ImGuiKey_Q);
     adj(ctl_.brake, 0.8f, 0.0f, 1.0f, ImGuiKey_B, ImGuiKey_N);
+    adj(ctl_.damper, 0.5f, 0.0f, 1.0f, ImGuiKey_F, ImGuiKey_R);
+    adj(ctl_.feedValve, 0.5f, 0.0f, 1.0f, ImGuiKey_X, ImGuiKey_Z);
     if (ImGui::IsKeyPressed(ImGuiKey_I, false)) { ctl_.injector = !ctl_.injector; changed = true; }
     if (ImGui::IsKeyPressed(ImGuiKey_C, false)) { ctl_.drainCocks = !ctl_.drainCocks; changed = true; }
     if (ImGui::IsKeyPressed(ImGuiKey_G, false)) { ctl_.governor = !ctl_.governor; changed = true; }
@@ -195,20 +198,35 @@ void Ui::controlsPanel() {
     ch |= ImGui::SliderFloat("Valve opening", &whistleValve_, 0.05f, 1.0f, "%.2f");
     helpMarker("Partial opening makes the whistle 'quill' - breathy and unstable below the jet threshold.");
 
-    ImGui::SeparatorText("Fireman");
+    ImGui::SeparatorText("Fire");
     ch |= ImGui::SliderFloat("Firing rate", &ctl_.firing, 0.0f, 1.0f, "%.2f");
-    helpMarker("Coal shovelled per second (keys Q / E). Too much coal for the available air makes black smoke.");
-    ch |= ImGui::SliderFloat(loco ? "Blower" : "Damper", &ctl_.blower, 0.0f, 1.0f, "%.2f");
-    helpMarker(loco ? "Steam jet in the chimney that draws the fire when the regulator is shut."
-                    : "Chimney damper: admits more combustion air.");
-    ch |= ImGui::Checkbox(loco ? "Injector (I)" : "Feed pump (I)", &ctl_.injector);
-    helpMarker("Feeds cold water into the boiler: raises the level but cools the boiler and drops pressure.");
+    helpMarker("Coal shovelled per second (keys Q / E). The fire burns as fast as the AIR allows: "
+               "more coal than the air can burn just thickens the bed and makes black smoke.");
+    ImGui::Text("  coal fed %.0f kg/h, burning %.0f kg/h", ctl_.firing * cfg_.firebox.maxFiringRate * 3600.0,
+                snap_.burnRate * 3600.0);
+    ch |= ImGui::SliderFloat(loco ? "Ashpan damper" : "Flue damper", &ctl_.damper, 0.0f, 1.0f, "%.2f");
+    helpMarker("Throttles all combustion air (keys R / F). Close it to damp the fire down, open it to liven it up.");
+    if (loco) {
+        ch |= ImGui::SliderFloat("Blower", &ctl_.blower, 0.0f, 1.0f, "%.2f");
+        helpMarker("Steam jet in the chimney that draws the fire when the regulator is shut.");
+    }
+    ImGui::Text("  air %.2f kg/s  heat %.1f MW  gas %.0f C", snap_.airFlow, snap_.heatRelease / 1e6,
+                snap_.gasTemp - 273.15);
+
+    ImGui::SeparatorText("Water");
+    ch |= ImGui::Checkbox(loco ? "Injector on (I)" : "Feed pump on (I)", &ctl_.injector);
+    helpMarker("Feeds cold water into the boiler: raises the level but cools the boiler and drops pressure. "
+               "Delivers only when boiler pressure is above ~2 bar.");
+    ch |= ImGui::SliderFloat("Water feed valve", &ctl_.feedValve, 0.0f, 1.0f, "%.2f");
+    helpMarker("Water regulating valve (keys Z / X): sets how much water goes in while the injector is on.");
+    ImGui::Text("  feeding %.2f kg/s  (max %.1f)  evaporating %.2f kg/s", snap_.injectorFeed,
+                cfg_.injectorFlow, std::max(0.0, snap_.steamGen));
 
     if (ch) { demo_ = false; applyControls(); }
 
     ImGui::SeparatorText("Keys");
-    ImGui::TextDisabled("Up/Down regulator   Left/Right reverser\nQ/E firing   B/N brake (load)\n"
-                        "Space whistle   I injector   C drain cocks\nG governor   S sanding");
+    ImGui::TextDisabled("Up/Down regulator   Left/Right reverser\nQ/E firing   R/F damper   B/N brake\n"
+                        "Space whistle   I injector   Z/X water feed\nC drain cocks   G governor   S sanding");
     if (!audio_.running()) ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Audio device not available!");
 }
 

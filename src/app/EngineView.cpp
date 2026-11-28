@@ -205,6 +205,27 @@ void EngineView::drawParticles(ImDrawList* dl, const Xf& xf, Kind which, const S
     }
 }
 
+void EngineView::drawFeed(ImDrawList* dl, const Xf& xf, const Snapshot& s, const ImVec2* pts, int n) {
+    // feed pipe; animated water when the injector / pump is delivering
+    const float flow = static_cast<float>(s.injectorFeed);
+    const ImU32 pipe = flow > 0 ? col(60, 130, 220) : col(70, 75, 85);
+    for (int i = 1; i < n; ++i) dl->AddLine(xf.P(pts[i - 1].x, pts[i - 1].y), xf.P(pts[i].x, pts[i].y), pipe, xf.L(0.07f));
+    if (flow <= 0) return;
+    const float speed = 1.0f + flow;
+    for (int i = 1; i < n; ++i) {
+        const ImVec2 a = pts[i - 1], b = pts[i];
+        const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+        for (float d = std::fmod(time_ * speed, 0.3f); d < len; d += 0.3f) {
+            const float t = d / len;
+            dl->AddCircleFilled(xf.P(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), xf.L(0.035f), col(190, 225, 255));
+        }
+    }
+    // cold water entering the boiler
+    const ImVec2 end = pts[n - 1];
+    const float r = xf.L(0.08f + 0.06f * std::min(1.0f, flow / 2.0f));
+    dl->AddCircleFilled(xf.P(end.x, end.y), r * (1.0f + 0.15f * std::sin(time_ * 12.0f)), col(150, 200, 255, 170));
+}
+
 void EngineView::drawWheel(ImDrawList* dl, const Xf& xf, float cx, float cy, float r, float angle, int spokes, ImU32 c) {
     const ImVec2 cc = xf.P(cx, cy);
     const float R = xf.L(r);
@@ -368,6 +389,12 @@ void EngineView::drawLocomotive(ImDrawList* dl, const Xf& xf, const Snapshot& s,
     dl->PushClipRect(xf.P(5.0f, waterY), xf.P(bx1, 1.0f), true);
     drawParticles(dl, xf, Kind::Bubble, s);
     dl->PopClipRect();
+    {
+        // injector under the cab -> delivery pipe -> clack valve on the barrel
+        const ImVec2 feed[] = {{4.7f, 1.2f}, {4.7f, 1.55f}, {7.9f, 1.55f}, {7.9f, 1.95f}};
+        drawFeed(dl, xf, s, feed, 4);
+        if (showLabels && s.injectorFeed > 0) label(dl, xf.P(8.0f, 2.2f), "feedwater in", col(190, 225, 255));
+    }
     // shell outlines (cutaway)
     const ImU32 shell = col(25, 28, 34);
     dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), shell, 0, 0, xf.L(0.05f));
@@ -522,6 +549,12 @@ void EngineView::drawMill(ImDrawList* dl, const Xf& xf, const Snapshot& s, const
     dl->PushClipRect(xf.P(bx0, waterY), xf.P(bx1, bcY - bR), true);
     drawParticles(dl, xf, Kind::Bubble, s);
     dl->PopClipRect();
+    {
+        // feed pump -> pipe -> into the boiler front end below the water line
+        const ImVec2 feed[] = {{-0.4f, 0.2f}, {-0.4f, 2.1f}, {0.9f, 2.1f}};
+        drawFeed(dl, xf, s, feed, 3);
+        if (showLabels && s.injectorFeed > 0) label(dl, xf.P(-0.5f, 2.6f), "feedwater", col(190, 225, 255));
+    }
     dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), col(25, 28, 34), xf.L(0.3f), 0, xf.L(0.05f));
     // safety valve + whistle
     rectM(dl, xf.P(safetyX_ - 0.1f, bcY + bR), xf.P(safetyX_ + 0.1f, safetyY_), s.safetyOpen ? col(255, 200, 80) : col(170, 140, 70));

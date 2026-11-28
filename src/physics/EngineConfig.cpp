@@ -30,8 +30,8 @@ EngineConfig Presets::millEngine() {
     c.firebox.maxFiringRate = 0.07;
     c.firebox.fireboxArea = 7.0;
     c.firebox.thermalCapacity = 4.0e5;
-    c.firebox.naturalAir = 0.55;   // tall mill chimney
-    c.firebox.blowerAir = 0.6;     // damper
+    c.firebox.naturalAir = 1.0;    // tall mill chimney, throttled by the flue damper
+    c.firebox.blowerAir = 0.0;     // no blower
     c.firebox.ejectorAirPerSteam = 0.0;
     c.firebox.tubeNTU = 2.2;
     c.firebox.initialBed = 80.0;

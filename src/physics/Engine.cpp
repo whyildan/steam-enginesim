@@ -65,7 +65,8 @@ void Engine::step(double dt, const ControlState& c) {
     blowerFlow_ = isLoco ? std::max(0.0, Orifice::massFlow(cfg_.blowerArea * clampd(c.blower, 0.0, 1.0), 0.8,
                                                            boilerEnd, atm, kZeuner))
                          : 0.0;
-    feed_ = (c.injector && bp.p > 2.0e5) ? cfg_.injectorFlow : 0.0;
+    // injector delivers only above ~2 bar; the water valve sets the rate
+    feed_ = (c.injector && bp.p > 2.0e5) ? cfg_.injectorFlow * clampd(c.feedValve, 0.0, 1.0) : 0.0;
 
     // --- cylinders ---------------------------------------------------------------
     timing_ = Cylinder::timing(cfg_.cylinder.valve, c.reverser, cfg_.cylinder.stroke, cfg_.cylinder.rodLength);
@@ -110,7 +111,7 @@ void Engine::step(double dt, const ControlState& c) {
     accFeed_ += feed_ * dt;
     // reverse flow into the boiler is ignored (non-return regulator behaviour)
     if (++slowCounter_ >= slowDecimation_) {
-        const double q = firebox_.step(accDt_, {c.firing, c.blower, exhaustSmoothed_, boiler_.temperature()});
+        const double q = firebox_.step(accDt_, {c.firing, c.blower, exhaustSmoothed_, boiler_.temperature(), c.damper});
         boiler_.step(accDt_, q, accSteam_ / accDt_, accFeed_ / accDt_);
         totalSafety_ += boiler_.safety().flow * accDt_;
         totalEvap_ += std::max(0.0, boiler_.steamGeneration()) * accDt_;
