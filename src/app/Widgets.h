@@ -1,0 +1,33 @@
+#pragma once
+// Custom ImGui widgets: dial gauges, gauge glass, lamps, p-V diagram, spectrum.
+
+#include <imgui.h>
+
+#include <vector>
+
+namespace steam::ui {
+
+// Colour helpers
+ImU32 pressureColor(double pAbs, double pMax, float alpha = 1.0f);   // atmospheric (blue) -> full (red)
+ImVec4 blackbody(double T);                                          // approx. RGB of a black body at T [K]
+ImU32 withAlpha(ImU32 c, float a);
+ImU32 lerpColor(ImU32 a, ImU32 b, float t);
+
+// Round dial gauge. value/max/redline in display units.
+void DialGauge(const char* label, const char* unit, float value, float maxValue, float redline,
+               float radius, int majorTicks = 8);
+
+// Vertical gauge glass. level/crown/top in fraction of boiler diameter.
+void GaugeGlass(const char* label, float level, float apparent, float crown, float width, float height);
+
+void Lamp(const char* label, bool on, ImU32 onColor);
+
+struct PvPoint { float v, p; };
+// Indicator diagram for up to 4 traces.
+void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, const ImU32* colors,
+               float vMax, float pMax, ImVec2 size);
+
+// Magnitude spectrum of the given samples (power of two length), log-frequency axis.
+void Spectrum(const char* id, const std::vector<float>& samples, float sampleRate, ImVec2 size);
+
+} // namespace steam::ui

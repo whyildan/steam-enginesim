@@ -1,0 +1,258 @@
+#include "app/Widgets.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+
+namespace steam::ui {
+
+namespace {
+constexpr float kPi = 3.14159265f;
+
+ImU32 rgba(float r, float g, float b, float a = 1.0f) {
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+}
+
+void fft(std::vector<std::complex<float>>& a) {
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const float ang = -2.0f * kPi / static_cast<float>(len);
+        const std::complex<float> wl(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) {
+            std::complex<float> w(1.0f, 0.0f);
+            for (size_t j = 0; j < len / 2; ++j) {
+                const auto u = a[i + j], v = a[i + j + len / 2] * w;
+                a[i + j] = u + v;
+                a[i + j + len / 2] = u - v;
+                w *= wl;
+            }
+        }
+    }
+}
+} // namespace
+
+ImU32 withAlpha(ImU32 c, float a) {
+    ImVec4 v = ImGui::ColorConvertU32ToFloat4(c);
+    v.w *= a;
+    return ImGui::ColorConvertFloat4ToU32(v);
+}
+
+ImU32 lerpColor(ImU32 a, ImU32 b, float t) {
+    ImVec4 x = ImGui::ColorConvertU32ToFloat4(a), y = ImGui::ColorConvertU32ToFloat4(b);
+    t = std::clamp(t, 0.0f, 1.0f);
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t,
+                                                 x.z + (y.z - x.z) * t, x.w + (y.w - x.w) * t));
+}
+
+ImU32 pressureColor(double pAbs, double pMax, float alpha) {
+    float t = static_cast<float>((pAbs - 101325.0) / std::max(1.0, pMax - 101325.0));
+    t = std::clamp(t, -0.15f, 1.1f);
+    // vacuum: deep blue, atm: slate, then cyan -> yellow -> orange -> red
+    struct Stop { float t, r, g, b; };
+    static const Stop stops[] = {{-0.15f, 0.10f, 0.15f, 0.45f}, {0.0f, 0.30f, 0.38f, 0.50f},
+                                 {0.25f, 0.20f, 0.70f, 0.85f}, {0.55f, 0.95f, 0.90f, 0.35f},
+                                 {0.80f, 1.00f, 0.55f, 0.15f}, {1.10f, 0.95f, 0.15f, 0.10f}};
+    for (size_t i = 0; i + 1 < std::size(stops); ++i) {
+        if (t <= stops[i + 1].t) {
+            const float u = (t - stops[i].t) / (stops[i + 1].t - stops[i].t);
+            return rgba(stops[i].r + (stops[i + 1].r - stops[i].r) * u,
+                        stops[i].g + (stops[i + 1].g - stops[i].g) * u,
+                        stops[i].b + (stops[i + 1].b - stops[i].b) * u, alpha);
+        }
+    }
+    return rgba(0.95f, 0.15f, 0.1f, alpha);
+}
+
+ImVec4 blackbody(double T) {
+    // Tanner Helland's fit of Planckian locus (1000..40000 K), dimmed below 1000 K
+    const double t = std::clamp(T, 600.0, 12000.0) / 100.0;
+    double r, g, b;
+    if (t <= 66) {
+        r = 255;
+        g = 99.4708025861 * std::log(t) - 161.1195681661;
+        b = t <= 19 ? 0 : 138.5177312231 * std::log(t - 10) - 305.0447927307;
+    } else {
+        r = 329.698727446 * std::pow(t - 60, -0.1332047592);
+        g = 288.1221695283 * std::pow(t - 60, -0.0755148492);
+        b = 255;
+    }
+    const double dim = std::clamp((T - 650.0) / 500.0, 0.0, 1.0);
+    auto c = [](double v) { return static_cast<float>(std::clamp(v, 0.0, 255.0) / 255.0); };
+    return ImVec4(c(r) * static_cast<float>(dim), c(g) * static_cast<float>(dim * dim), c(b) * static_cast<float>(dim * dim), 1.0f);
+}
+
+void DialGauge(const char* label, const char* unit, float value, float maxValue, float redline,
+               float radius, int majorTicks) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 size(radius * 2.0f + 8.0f, radius * 2.0f + 22.0f);
+    const ImVec2 c(p0.x + size.x * 0.5f, p0.y + radius + 4.0f);
+    const float a0 = kPi * 0.75f, a1 = kPi * 2.25f;
+    auto angleOf = [&](float v) { return a0 + (a1 - a0) * std::clamp(v / maxValue, 0.0f, 1.05f); };
+
+    dl->AddCircleFilled(c, radius + 3.0f, IM_COL32(150, 120, 60, 255), 48);      // brass bezel
+    dl->AddCircleFilled(c, radius, IM_COL32(238, 232, 214, 255), 48);            // dial face
+    // red arc above redline
+    if (redline > 0 && redline < maxValue) {
+        dl->PathArcTo(c, radius * 0.86f, angleOf(redline), a1, 24);
+        dl->PathStroke(IM_COL32(200, 30, 30, 255), 0, radius * 0.10f);
+    }
+    // ticks + numbers
+    const int minorPerMajor = 5;
+    for (int i = 0; i <= majorTicks * minorPerMajor; ++i) {
+        const float v = maxValue * static_cast<float>(i) / static_cast<float>(majorTicks * minorPerMajor);
+        const float a = angleOf(v);
+        const bool major = i % minorPerMajor == 0;
+        const float r0 = radius * (major ? 0.74f : 0.82f), r1 = radius * 0.92f;
+        dl->AddLine(ImVec2(c.x + std::cos(a) * r0, c.y + std::sin(a) * r0),
+                    ImVec2(c.x + std::cos(a) * r1, c.y + std::sin(a) * r1),
+                    IM_COL32(30, 30, 30, 255), major ? 2.0f : 1.0f);
+        if (major && radius > 45.0f) {
+            char buf[16];
+            std::snprintf(buf, sizeof buf, "%g", std::round(v * 10.0f) / 10.0f);
+            const ImVec2 ts = ImGui::CalcTextSize(buf);
+            const float rt = radius * 0.58f;
+            dl->AddText(ImVec2(c.x + std::cos(a) * rt - ts.x * 0.5f, c.y + std::sin(a) * rt - ts.y * 0.5f),
+                        IM_COL32(40, 40, 40, 255), buf);
+        }
+    }
+    // unit + value
+    char vb[32];
+    std::snprintf(vb, sizeof vb, "%.1f %s", value, unit);
+    const ImVec2 vs = ImGui::CalcTextSize(vb);
+    // value in the free gap at the bottom of the dial (below the 0 / max numbers)
+    const ImVec2 vb0(c.x - vs.x * 0.5f - 3, c.y + radius * 0.62f), vb1(c.x + vs.x * 0.5f + 3, c.y + radius * 0.62f + vs.y + 2);
+    dl->AddRectFilled(vb0, vb1, IM_COL32(25, 25, 25, 255), 2.0f);
+    dl->AddText(ImVec2(vb0.x + 3, vb0.y + 1), IM_COL32(255, 230, 160, 255), vb);
+    // needle
+    const float a = angleOf(value);
+    const ImVec2 tip(c.x + std::cos(a) * radius * 0.88f, c.y + std::sin(a) * radius * 0.88f);
+    const ImVec2 tail(c.x - std::cos(a) * radius * 0.15f, c.y - std::sin(a) * radius * 0.15f);
+    dl->AddLine(tail, tip, IM_COL32(20, 20, 20, 255), 3.0f);
+    dl->AddCircleFilled(c, radius * 0.07f, IM_COL32(60, 50, 30, 255));
+    // label
+    const ImVec2 ls = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(c.x - ls.x * 0.5f, p0.y + radius * 2.0f + 8.0f), ImGui::GetColorU32(ImGuiCol_Text), label);
+    ImGui::Dummy(size);
+}
+
+void GaugeGlass(const char* label, float level, float apparent, float crown, float width, float height) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    // glass shows 40%..100% of boiler diameter
+    const float lo = 0.40f, hi = 1.0f;
+    auto yOf = [&](float f) { return p0.y + height - (std::clamp(f, lo, hi) - lo) / (hi - lo) * height; };
+    const ImVec2 a(p0.x + 6, p0.y), b(p0.x + width - 6, p0.y + height);
+    dl->AddRectFilled(ImVec2(a.x - 4, a.y - 6), ImVec2(b.x + 4, b.y + 6), IM_COL32(150, 120, 60, 255), 3.0f);
+    dl->AddRectFilled(a, b, IM_COL32(225, 235, 240, 255));
+    const float yl = yOf(apparent);
+    dl->AddRectFilledMultiColor(ImVec2(a.x, yl), b, IM_COL32(60, 120, 200, 255), IM_COL32(60, 120, 200, 255),
+                                IM_COL32(30, 70, 150, 255), IM_COL32(30, 70, 150, 255));
+    // diagonal stripes behind glass (classic Klinger glass): refracted by water
+    for (float y = a.y + 4; y < b.y; y += 9) dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y + 6), IM_COL32(0, 0, 0, y > yl ? 70 : 25));
+    // true level marker and crown sheet line
+    dl->AddLine(ImVec2(a.x - 8, yOf(level)), ImVec2(a.x, yOf(level)), IM_COL32(255, 255, 255, 200), 2.0f);
+    dl->AddLine(ImVec2(a.x - 6, yOf(crown)), ImVec2(b.x + 6, yOf(crown)), IM_COL32(220, 40, 40, 255), 2.0f);
+    const ImVec2 ls = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(p0.x + width * 0.5f - ls.x * 0.5f, b.y + 8), ImGui::GetColorU32(ImGuiCol_Text), label);
+    ImGui::Dummy(ImVec2(width, height + 26));
+}
+
+void Lamp(const char* label, bool on, ImU32 onColor) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float r = 7.0f;
+    const ImVec2 c(p.x + r + 1, p.y + ImGui::GetTextLineHeight() * 0.5f + 1);
+    if (on) dl->AddCircleFilled(c, r + 4, withAlpha(onColor, 0.35f));
+    dl->AddCircleFilled(c, r, on ? onColor : IM_COL32(60, 60, 60, 255));
+    dl->AddCircle(c, r, IM_COL32(20, 20, 20, 255));
+    ImGui::Dummy(ImVec2(2 * r + 6, 2 * r));
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+}
+
+void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, const ImU32* colors,
+               float vMax, float pMax, ImVec2 size) {
+    ImGui::PushID(id);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(18, 22, 28, 255));
+    const float ml = 34, mb = 18, mt = 6, mr = 6;
+    const ImVec2 o(p0.x + ml, p1.y - mb);
+    const float w = size.x - ml - mr, h = size.y - mb - mt;
+    // grid (pressure in bar gauge)
+    const float pMaxBar = (pMax - 101325.0f) / 1e5f;
+    const int step = pMaxBar > 10 ? 2 : 1;
+    for (int b = 0; b <= static_cast<int>(pMaxBar); b += step) {
+        const float y = o.y - (b * 1e5f + 101325.0f) / pMax * h;
+        dl->AddLine(ImVec2(o.x, y), ImVec2(o.x + w, y), IM_COL32(255, 255, 255, b == 0 ? 60 : 18));
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%d", b);
+        dl->AddText(ImVec2(p0.x + 4, y - 7), IM_COL32(200, 200, 200, 160), buf);
+    }
+    dl->AddText(ImVec2(o.x + w - 70, o.y + 2), IM_COL32(200, 200, 200, 160), "volume ->");
+    dl->AddText(ImVec2(p0.x + 2, p0.y + 1), IM_COL32(200, 200, 200, 160), "bar");
+    dl->PushClipRect(p0, p1, true);
+    for (int t = 0; t < nTraces; ++t) {
+        const auto& tr = traces[t];
+        for (size_t i = 1; i < tr.size(); ++i) {
+            const ImVec2 a(o.x + tr[i - 1].v / vMax * w, o.y - tr[i - 1].p / pMax * h);
+            const ImVec2 b(o.x + tr[i].v / vMax * w, o.y - tr[i].p / pMax * h);
+            dl->AddLine(a, b, colors[t], 1.6f);
+        }
+    }
+    dl->PopClipRect();
+    ImGui::Dummy(size);
+    ImGui::PopID();
+}
+
+void Spectrum(const char* id, const std::vector<float>& samples, float sampleRate, ImVec2 size) {
+    ImGui::PushID(id);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(18, 22, 28, 255));
+    const size_t n = samples.size();
+    if (n >= 64 && (n & (n - 1)) == 0) {
+        std::vector<std::complex<float>> a(n);
+        for (size_t i = 0; i < n; ++i) {
+            const float win = 0.5f - 0.5f * std::cos(2.0f * kPi * static_cast<float>(i) / static_cast<float>(n - 1));
+            a[i] = samples[i] * win;
+        }
+        fft(a);
+        const float fMin = 20.0f, fMax = sampleRate * 0.5f;
+        const float lmin = std::log10(fMin), lmax = std::log10(fMax);
+        ImVec2 prev{};
+        bool hasPrev = false;
+        for (int px = 0; px < static_cast<int>(size.x); px += 2) {
+            const float f = std::pow(10.0f, lmin + (lmax - lmin) * px / size.x);
+            const size_t bin = std::min(n / 2 - 1, static_cast<size_t>(f / sampleRate * n));
+            const float mag = std::abs(a[bin]) / static_cast<float>(n) * 4.0f;
+            const float db = 20.0f * std::log10(mag + 1e-7f);
+            const float y = p1.y - std::clamp((db + 90.0f) / 90.0f, 0.0f, 1.0f) * size.y;
+            const ImVec2 pt(p0.x + px, y);
+            if (hasPrev) dl->AddLine(prev, pt, IM_COL32(120, 220, 140, 255), 1.4f);
+            prev = pt;
+            hasPrev = true;
+        }
+        for (float f : {100.0f, 1000.0f, 10000.0f}) {
+            const float x = p0.x + (std::log10(f) - lmin) / (lmax - lmin) * size.x;
+            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), IM_COL32(255, 255, 255, 30));
+            char buf[16];
+            std::snprintf(buf, sizeof buf, f >= 1000 ? "%gk" : "%g", f >= 1000 ? f / 1000 : f);
+            dl->AddText(ImVec2(x + 2, p1.y - 15), IM_COL32(200, 200, 200, 140), buf);
+        }
+    }
+    ImGui::Dummy(size);
+    ImGui::PopID();
+}
+
+} // namespace steam::ui
