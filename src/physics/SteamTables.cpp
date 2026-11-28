@@ -1,5 +1,7 @@
 #include "physics/SteamTables.h"
 
+#include "physics/IF97.h"
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -44,6 +46,26 @@ constexpr Row kTable[] = {
 };
 constexpr size_t kRows = std::size(kTable);
 
+// Dense saturation table from IAPWS-IF97 Regions 1/2, uniform in ln(p).
+struct Dense {
+    static constexpr int N = 400;
+    double lp0, dlp;
+    SatProps row[N];
+    Dense() {
+        lp0 = std::log(SteamTables::kPmin);
+        dlp = (std::log(SteamTables::kPmax) - lp0) / (N - 1);
+        for (int i = 0; i < N; ++i) {
+            const double p = std::exp(lp0 + i * dlp);
+            const IF97::State f = IF97::satLiquid(p), g = IF97::satVapour(p);
+            row[i] = {p, f.T, f.v, g.v, f.u, g.u, f.h, g.h, f.s, g.s};
+        }
+    }
+};
+const Dense& dense() {
+    static const Dense d;
+    return d;
+}
+
 } // namespace
 
 double SteamTables::pSat(double T) {
@@ -67,6 +89,27 @@ double SteamTables::tSat(double p) {
 
 SatProps SteamTables::sat(double p) {
     p = std::clamp(p, kPmin, kPmax);
+    const Dense& D = dense();
+    const double fi = std::clamp((std::log(p) - D.lp0) / D.dlp, 0.0, Dense::N - 1.000001);
+    const int i0 = static_cast<int>(fi);
+    const double w = fi - i0;
+    const SatProps& r0 = D.row[i0];
+    const SatProps& r1 = D.row[i0 + 1];
+    auto DL = [w](double x, double y) { return x + (y - x) * w; };
+    if (p > 3.0e6) {
+        SatProps s;
+        s.p = p;
+        s.T = tSat(p);
+        s.vf = DL(r0.vf, r1.vf);
+        s.vg = std::exp(DL(std::log(r0.vg), std::log(r1.vg)));
+        s.uf = DL(r0.uf, r1.uf);
+        s.ug = DL(r0.ug, r1.ug);
+        s.hf = DL(r0.hf, r1.hf);
+        s.hg = DL(r0.hg, r1.hg);
+        s.sf = DL(r0.sf, r1.sf);
+        s.sg = DL(r0.sg, r1.sg);
+        return s;
+    }
     const double pk = p * 1e-3;
     size_t i = 0;
     while (i + 2 < kRows && kTable[i + 1].pk < pk) ++i;
@@ -84,6 +127,8 @@ SatProps SteamTables::sat(double p) {
     s.ug = L(a.ug, b.ug) * 1e3;
     s.hf = L(a.hf, b.hf) * 1e3;
     s.hg = L(a.hg, b.hg) * 1e3;
+    s.sf = DL(r0.sf, r1.sf);
+    s.sg = DL(r0.sg, r1.sg);
     return s;
 }
 

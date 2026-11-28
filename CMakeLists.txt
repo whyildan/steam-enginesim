@@ -25,6 +25,9 @@ include(cmake/Dependencies.cmake)
 # ---------------------------------------------------------------------------
 add_library(steamphysics STATIC
     src/physics/SteamTables.cpp
+    src/physics/IF97.cpp
+    src/physics/Turbine.cpp
+    src/physics/OnceThroughBoiler.cpp
     src/physics/Orifice.cpp
     src/physics/Firebox.cpp
     src/physics/Boiler.cpp
@@ -81,6 +84,8 @@ if(STEAMSIM_BUILD_TESTS)
         tests/test_boiler.cpp
         tests/test_engine.cpp
         tests/test_electrical.cpp
+        tests/test_boilers.cpp
+        tests/test_turbine.cpp
     )
     target_link_libraries(steamtests PRIVATE steamphysics doctest_headers)
     if(MSVC)
