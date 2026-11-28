@@ -130,6 +130,7 @@ BenchResult runBench(const EngineConfig& cfgIn, const BenchOptions& opt) {
     r.pBoilerBarG = (s.pBoiler - 101325.0) / 1e5;
     r.firing = s.firingActual;
     r.superheatK = s.superheat;
+    r.steamTempC = s.steamTemp - 273.15;
     r.pCondBar = s.pCondenser / 1e5;
     r.feedTempC = s.feedTemp - 273.15;
     r.tripped = !s.breakerClosed;

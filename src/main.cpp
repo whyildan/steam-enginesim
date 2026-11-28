@@ -132,9 +132,15 @@ int runBenchTable() {
       c.feedHeater.enabled = false; cases.push_back({"Compound only", c}); }
     cases.push_back({"Best (compound+SH+cond+FWH)", Presets::best()});
     cases.push_back({"High-speed (500 rpm compound + FWH)", Presets::highSpeed()});
+    cases.push_back({"Basic engine, locomotive-type boiler", Presets::byName("basic:loco")});
+    cases.push_back({"Basic engine, Scotch marine boiler", Presets::byName("basic:scotch")});
+    cases.push_back({"Basic engine, water-tube boiler", Presets::byName("basic:watertube")});
+    cases.push_back({"Turbine: Lancashire + early Parsons", Presets::turbineEarly()});
+    cases.push_back({"Turbine: water-tube 40 bar, 1920s", Presets::turbineWaterTube()});
+    cases.push_back({"Supercritical once-through + turbine", Presets::supercritical()});
 
-    std::printf("Running %zu plant configurations in parallel (a minute or two)...\n\n", cases.size());
-    struct Out { BenchResult maxc, at90; };
+    std::printf("Running %zu plant configurations in parallel (a few minutes)...\n\n", cases.size());
+    struct Out { BenchResult maxc, part; };
     std::vector<std::future<Out>> jobs;
     for (const auto& c : cases) {
         const EngineConfig cfg = c.cfg;
@@ -142,23 +148,25 @@ int runBenchTable() {
             Out o;
             o.maxc = findMaxContinuous(cfg, 150.0, 6);
             BenchOptions opt;
-            opt.demandKw = 90.0;
+            opt.demandKw = 0.6 * o.maxc.kWe;   // economics at 60 % of the plant's own maximum
             opt.seconds = 130.0;
-            o.at90 = runBench(cfg, opt);
+            o.part = runBench(cfg, opt);
             return o;
         }));
     }
-    std::printf("| Configuration | max continuous kWe | limited by | steam kg/kWh @90 kW | coal kg/kWh @90 kW | overall eff. @90 kW | superheat K | condenser bar abs | feed C |\n");
+    std::printf("| Configuration | max continuous kWe | limited by | steam kg/kWh | coal kg/kWh | overall eff. | steam C | bar g | condenser bar abs |\n");
     std::printf("|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
     for (size_t i = 0; i < cases.size(); ++i) {
         const Out o = jobs[i].get();
-        std::printf("| %s | %.0f | %s | %.1f | %.2f | %.1f %% | %.0f | %.2f | %.0f |\n", cases[i].name, o.maxc.kWe, o.maxc.limit,
-                    o.at90.steamRate, o.at90.coalRate, o.at90.overallEff * 100.0, o.at90.superheatK,
-                    o.at90.pCondBar, o.at90.feedTempC);
+        const EngineConfig& cf = cases[i].cfg;
+        std::printf("| %s | %.0f | %s | %.1f | %.2f | %.1f %% | %.0f | %.0f | %.2f |\n", cases[i].name, o.maxc.kWe, o.maxc.limit,
+                    o.part.steamRate, o.part.coalRate, o.part.overallEff * 100.0,
+                    o.part.steamTempC, o.part.pBoilerBarG, o.part.pCondBar);
         std::fflush(stdout);
+        (void)cf;
     }
-    std::printf("\nmax continuous = highest demand the boiler can sustain at full firing with f >= 48.5 Hz and no trip "
-                "(alternator %.0f kVA).\n", Presets::basic().alternator.ratedKVA);
+    std::printf("\nmax continuous = highest demand the plant sustains at full firing with f >= 48.5 Hz and no trip; "
+                "economics at 60 %% of that.\n");
     return 0;
 }
 

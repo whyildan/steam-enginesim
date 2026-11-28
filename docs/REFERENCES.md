@@ -39,6 +39,39 @@ This list maps the papers and classical sources behind the simulator to the code
 | Design rule: steam-port area ∝ piston area × piston speed (port velocity ~30–40 m/s) | Valve ports, stop valve and exhaust pipe re-sized with bore, stroke and speed | `scaleHardware` |
 | Equal inertia constant H = ½Jω²/S for machines of one type | Flywheel and alternator rotor re-sized with speed and rating | `scaleHardware` |
 
+## Boiler types, draught and economizer
+
+| Source | Used for | Code |
+|---|---|---|
+| *1911 Encyclopædia Britannica*, "Boiler" — https://en.wikisource.org/wiki/1911_Encyclop%C3%A6dia_Britannica/Boiler | Lancashire boilers: two internal flues, 60 psi (old) to 100–120 psi (compound-engine plants) | `applyBoilerType` (Lancashire) |
+| Babcock & Wilcox Co., *Steam, Its Generation and Use* (Project Gutenberg #22657) — https://gutenberg.org/cache/epub/22657/pg22657-images.html | Water-tube boiler: drum over an inclined tube bank (10–15°), natural circulation, baffled gas passes; boiler efficiency definition; 1889 comparative test (B&W 70.5 %) | `applyBoilerType` (WaterTube), `drawBoilerWaterTube` |
+| Spirax Sarco, "Shell boilers" — https://spiraxsarco.com/learn-about-steam/the-boiler-house/shell-boilers ; Hurst Boiler, Scotch marine boilers (≥ 81 %, ~5 ft² per boiler hp) — https://www.hurstboiler.com/boilers/scotch_marine | Scotch marine 3-pass wet-back: furnace, wet-back reversal chamber, return tubes | `applyBoilerType` (ScotchMarine), `drawBoilerScotch` |
+| L. H. Fry, *A Study of the Locomotive Boiler* (1924), E = k1 − k2·M/G; grate limit (Wardale) — https://advanced-steam.org/5at/technical-terms/steam-loco-definitions/grate-limit-and-boiler-efficiency/ | Combustion efficiency falling linearly with the firing rate per grate | `FireboxConfig::fryK`, `Firebox::step` |
+| "Blastpipe" / "Steam locomotive exhaust system" — https://en.wikipedia.org/wiki/Blastpipe | Self-regulating draught: the exhaust jet draws air through the fire in proportion to the steam used; blower when standing | `Draught::Blast` |
+| Green's economiser on Lancashire boilers: 8–20 % coal saving (*Journal & Proceedings of the Engineering Association of NSW*) — https://openjournals.library.sydney.edu.au/EANSW/article/view/3390/3974 ; US DOE steam tip: ~1 % efficiency per 40 °F lower stack temperature | Economizer upgrade (counter-flow ε-NTU on the feedwater) | `EconomizerConfig`, `Firebox::step` |
+| User-supplied ranking (thermal efficiency: Lancashire 65–75 %, locomotive 70–80 %, Scotch 80–88 %, water-tube 85–92 %, once-through 90–94 %) | Calibration targets at 75 % firing | `boilerEfficiencyRange`, `tests/test_boilers.cpp` |
+
+## Once-through boiler and steam properties
+
+| Source | Used for | Code |
+|---|---|---|
+| W. Wagner et al., "The IAPWS Industrial Formulation 1997 for the Thermodynamic Properties of Water and Steam", *J. Eng. Gas Turbines Power* 122 (2000) 150; IAPWS R7-97(2012) | Regions 1 and 2 (Gibbs equations, verification tables), B23 boundary; saturation tables up to 16.5 MPa | `src/physics/IF97.*`, `SteamTables` |
+| Timo, Koykka & Majanne, "A generalized dynamic water side model for a once-through Benson boiler", IFAC World Congress 2011 | Lumped water-side model of a Benson boiler at sub- and supercritical pressure | `OnceThroughBoiler` |
+| Kim & Choi, "Dynamic simulation of the water-steam flow in a supercritical once-through boiler", *J. Mech. Sci. Technol.* 31 (2017), doi:10.1007/s12206-017-0945-z; Go & Moon (2014) lumped water-wall model | Water-wall metal store, single-pass heating, fuel/water-ratio control | `OnceThroughBoiler` |
+| Benson point / minimum once-through load (start-up separator, no drum above the minimum load) — once-through steam generator patents | 30 % minimum feed with start-up bypass to the condenser | `OnceThroughConfig::minFlowFrac` |
+
+## Steam turbine
+
+| Source | Used for | Code |
+|---|---|---|
+| A. Stodola, *Steam and Gas Turbines* (1927); D. H. Cooke, "On Prediction of Off-Design Multistage Turbine Pressures by Stodola's Ellipse", *J. Eng. Gas Turbines Power* 107(3):596 (1985), doi:10.1115/1.3239778; "Stodola's cone law" — https://en.wikipedia.org/wiki/Stodola%27s_cone_law | Blading flow m = m_d·sqrt((p1² − p2²)/(p1d² − p2d²))·sqrt(T1d/T1), solved against the governor valve | `Turbine::step` |
+| Impulse blading efficiency η_B = 2ν(1 − ν)(1 − k cos β2), optimum ν = u/c ≈ 0.5 (NPTEL Turbomachines, Lecture 23 — https://archive.nptel.ac.in/content/storage2/courses/112104117/chapter_6/6_7.html); optimum velocity ratios by stage type (MIT 16.512, Lecture 27) | η = η_d(2r − r²), torque 2× design at standstill, falling linearly with speed | `Turbine::efficiency`, `Turbine::torque` |
+| Baumann rule (1921): ~1 % efficiency per 1 % mean wetness; critique: *Proc. IMechE A* (2014), doi:10.1177/0957650914534838 | Wet-exhaust loss | `TurbineConfig::baumann` |
+| IEEE Committee Report, "Dynamic Models for Steam and Hydro Turbines in Power System Studies", *IEEE Trans. PAS-92*(6):1904–1915 (1973); IEEE PES-TR1 (2013) "Dynamic Models for Turbine-Governors" (TGOV1, IEEEG1) | Proportional governor with droop, valve servo, steam-chest lag | `Turbine::step` |
+| C. A. Parsons: 1884 turbo-generator (7.5 kW, ~18,000 rpm; Science Museum co8730004), first commercial three-phase turbo-alternator c.1900 (150 kW, 2520 rpm; co36792); ASME biography | 'turbine' preset (early Parsons, η ≈ 0.6) | `Presets::turbineEarly` |
+| ASME Landmark #228 Philo 6 (1957, 31 MPa / 621 °C, first commercial supercritical unit); #226 Eddystone 1 (1960, 34.5 MPa / 650 °C) | 'supercritical' preset (250 bar / 540 °C, without reheat or regenerative feed heating) | `Presets::supercritical` |
+| Turbomachinery tonal noise at the blade-passing frequency (blades × rotation rate) and its harmonics, over broadband flow noise (US 5,471,880; US 8,739,539) | Turbine sound | `SoundModel::turbine` |
+
 ## Alternator and electrical system
 
 | Source | Used for | Code |

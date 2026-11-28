@@ -22,6 +22,7 @@ struct BenchResult {
     double pBoilerBarG = 0;
     double firing = 0;       // automatic fireman output at the end (1 = flat out)
     double superheatK = 0;
+    double steamTempC = 0;   // steam leaving the boiler / superheater
     double pCondBar = 0;     // abs
     double feedTempC = 0;
     bool tripped = false;

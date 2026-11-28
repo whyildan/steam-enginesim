@@ -54,7 +54,7 @@ struct FireboxConfig {
     Draught draught        = Draught::Chimney;
     double blastCoeff      = 1.35;   // kg air drawn per kg of exhaust steam through the blast pipe
     double fryK            = 0.03;   // drop in combustion efficiency at full firing (Fry)
-    double fanEnergy       = 2.2e4;  // J per kg of air moved by the fans (~1 % of the coal heat)
+    double fanEnergy       = 5.0e3;  // J per kg of air: FD + ID fans, ~2.5 kPa at 60 % efficiency (~0.25 % of the coal heat)
     SuperheaterConfig superheater;
     EconomizerConfig economizer;
 };

@@ -2,7 +2,9 @@
 
 # Steam Power Plant Simulator
 
-**A coal-fired steam power house you can run yourself: fire the boiler, raise steam, run the engine up to speed, close the breaker and keep the lights on at 50 Hz.**
+**A coal-fired steam power house you can run yourself: fire the boiler, raise steam, run the engine (or turbine) up to speed, close the breaker and keep the lights on at 50 Hz.**
+
+From a hand-fired Lancashire boiler and a 77 rpm mill engine to a supercritical once-through boiler and a 3000 rpm steam turbine.
 
 Every number, needle, puff of steam and sound comes from a real-time physics model. There are no canned animations and no recorded samples.
 
@@ -10,7 +12,7 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)
-![Tests](https://img.shields.io/badge/tests-24%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-38%20passing-brightgreen.svg)
 
 [**Download for Windows**](https://github.com/whyildan/steam-enginesim/releases/latest) · [How it works](#how-it-works) · [References](docs/REFERENCES.md)
 
@@ -33,6 +35,16 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
 - Cylinder condensation.
 - Single, twin or **tandem compound** layouts, plus a Watt fly-ball governor.
 - Slow belt-driven mill engines (~77 rpm) or **high-speed sets at 500 rpm** direct-coupled to a 12-pole alternator, with a piston-speed and bearing-temperature limit that depends on the lubrication.
+
+**Five boiler families**
+- Lancashire, locomotive-type, Scotch marine (3-pass), water-tube (Babcock & Wilcox) and once-through (Benson).
+- Each has its own water store, heating surface, gas passes, draught (chimney, locomotive blast pipe or fans) and pressure limit.
+- Calibrated to the literature efficiency of each type, with combustion falling off when the grate is forced (Fry's law) and an economizer upgrade.
+
+**Steam turbines**
+- Condensing turbo-alternator at 3000 rpm: governor valve plus Stodola ellipse-law blading, IAPWS-IF97 expansion, Baumann wetness loss and a TGOV1-type governor.
+- A live **Mollier (h-s) chart** shows the throttling and the expansion line.
+- From an early Parsons machine on Lancashire boilers to a **supercritical** 250 bar / 540 °C once-through plant.
 
 **A real power station**
 - Belt-driven 3-phase **alternator** with an AVR.
@@ -70,6 +82,16 @@ Every number, needle, puff of steam and sound comes from a real-time physics mod
   <img src="docs/images/powerhouse-highspeed.png" width="100%" alt="High-speed set: enclosed compound at 500 rpm with the alternator on the crankshaft">
 </p>
 
+| Locomotive-type boiler (blast-pipe draught) | Scotch marine boiler (3 passes, wet back) |
+|:---:|:---:|
+| <img src="docs/images/boiler-locomotive.png" width="460"> | <img src="docs/images/boiler-scotch.png" width="460"> |
+| **Water-tube boiler (drum, inclined tubes, economizer)** | **Supercritical once-through boiler + turbine** |
+| <img src="docs/images/boiler-watertube.png" width="460"> | <img src="docs/images/supercritical.png" width="460"> |
+
+<p align="center">
+  <img src="docs/images/turbine.png" width="100%" alt="Turbo-alternator with the Mollier chart">
+</p>
+
 ## Quick start
 
 ### Download
@@ -97,7 +119,8 @@ ctest --test-dir build -C Release
 
 | Command | What it does |
 |---|---|
-| `steamsim` | GUI (preset `basic`, `improved`, `best` or `highspeed` via `--preset`) |
+| `steamsim` | GUI. Presets via `--preset`: `basic`, `improved`, `best`, `highspeed`, `turbine`, `turbinewt`, `supercritical` |
+| `steamsim --boiler loco` | Swap the boiler of the preset: `lancashire`, `loco`, `scotch`, `watertube`, `oncethrough` |
 | `steamsim --demo` | GUI with the scripted demo (touch any control to take over) |
 | `steamsim --bench` | Compare plant configurations: max kWe, steam & coal per kWh, efficiency |
 | `steamsim --render out.wav --csv out.csv` | Headless run of the demo to a WAV file and telemetry CSV |
@@ -105,19 +128,56 @@ ctest --test-dir build -C Release
 
 ## How much electricity?
 
-Every configuration below uses the same Lancashire boiler (max 360 kg coal/h, 8.5 bar) and a 250 kVA alternator. The numbers come from `steamsim --bench`.
+The numbers below come from `steamsim --bench`.
+- Every plant fires the same amount of coal (360 kg/h), except the supercritical plant, which fires 1.1 t/h.
+- "Max continuous" is the highest load the plant holds at f ≥ 48.5 Hz with no trip.
+- The economics columns are measured at 60 % of that load.
 
-| Configuration | Max continuous kWe | Steam kg/kWh | Coal kg/kWh | Overall efficiency |
-|---|---:|---:|---:|---:|
-| Basic (single cylinder, non-condensing) | 144 | 19.4 | 2.86 | 4.3 % |
-| + feedwater heater | 153 | 19.4 | 2.63 | 4.7 % |
-| + superheater | 157 | 16.1 | 2.52 | 4.9 % |
-| + condenser | 170 | 16.7 | 2.45 | 5.1 % |
-| Improved (twin + superheater + feed heater) | 179 | 17.8 | 2.54 | 4.9 % |
-| **Best** (compound + superheater + condenser + feed heater) | 179 | **9.6** | **1.56** | **7.9 %** |
-| High-speed (500 rpm enclosed compound + feed heater, direct-coupled) | 149 | 16.4 | 2.27 | 5.5 % |
+| Configuration | max continuous kWe | limited by | steam kg/kWh | coal kg/kWh | overall eff. | steam C | bar g | condenser bar abs |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| Basic (single, non-condensing) | 153 | boiler | 19.3 | 2.74 | 4.5 % | 176 | 8 | 1.01 |
+| Basic + feedwater heater | 153 | engine/governor droop | 19.3 | 2.52 | 4.9 % | 176 | 8 | 1.01 |
+| Basic + superheater | 157 | engine (under-frequency trip) | 16.9 | 2.51 | 5.0 % | 235 | 8 | 1.01 |
+| Basic + condenser | 179 | engine (under-frequency trip) | 16.1 | 2.24 | 5.5 % | 176 | 8 | 0.14 |
+| Improved (twin + SH + feed heater) | 179 | engine/governor droop | 17.9 | 2.37 | 5.2 % | 228 | 8 | 1.01 |
+| Compound only | 136 | engine (under-frequency trip) | 17.1 | 2.52 | 4.9 % | 176 | 8 | 1.01 |
+| Best (compound+SH+cond+FWH) | 179 | engine (under-frequency trip) | 9.9 | 1.55 | 8.0 % | 244 | 8 | 0.13 |
+| High-speed (500 rpm compound + FWH) | 149 | engine (under-frequency trip) | 16.5 | 2.23 | 5.6 % | 176 | 8 | 1.01 |
+| Basic engine, locomotive-type boiler | 153 | engine (under-frequency trip) | 19.3 | 2.44 | 5.1 % | 176 | 8 | 1.01 |
+| Basic engine, Scotch marine boiler | 149 | engine/governor droop | 19.9 | 2.21 | 5.6 % | 176 | 8 | 1.01 |
+| Basic engine, water-tube boiler | 149 | engine (under-frequency trip) | 20.0 | 1.98 | 6.3 % | 175 | 8 | 1.01 |
+| Turbine: Lancashire + early Parsons | 224 | engine (under-frequency trip) | 10.6 | 1.62 | 7.7 % | 251 | 10 | 0.12 |
+| Turbine: water-tube 40 bar, 1920s | 245 | engine (under-frequency trip) | 7.4 | 0.74 | 16.7 % | 317 | 39 | 0.12 |
+| Supercritical once-through + turbine | 1834 | engine (under-frequency trip) | 4.1 | 0.48 | 26.1 % | 537 | 248 | 0.12 |
 
-These match period practice: simple non-condensing engines used 15–20 kg of steam per kWh, and good compound condensing sets with superheat used 7–10.
+These match period practice:
+- Simple non-condensing engines used 15–20 kg of steam per kWh.
+- Good compound condensing sets with superheat used 7–10 kg/kWh.
+- Early turbines used about 10 kg/kWh, and 1920s turbines 6–8 kg/kWh.
+- A supercritical unit uses about 3 kg/kWh. The supercritical plant here has no reheat and no regenerative feed heating, so it stays near 26 % instead of the 40 %+ of a real station.
+
+## Boilers
+
+| Boiler | Literature efficiency | Model at 75 % firing | Draught | Pressure limit |
+|---|---:|---:|---|---:|
+| Lancashire | 65–75 % (~80 % with economizer) | 66 % (73 % with economizer) | chimney | 16 bar |
+| Locomotive-type | 70–80 % | 71 % (falls to 69 % flat out: Fry) | blast pipe / blower | 20 bar |
+| Scotch marine (3-pass) | 80–88 % | 82 % | forced draught | 25 bar |
+| Water-tube (B&W) | 85–92 % | 91 % (economizer standard) | forced + induced | 150 bar |
+| Once-through (Benson) | 90–94 % | 93 % | forced + induced | 250 bar (supercritical) |
+
+- Piston engines are limited to about 60 bar; higher pressures need the turbine.
+- The water store matters:
+  - A Lancashire boiler holds about 25 t of water and rides through load swings.
+  - A locomotive-type boiler is quick to steam, but its water level drops fast.
+  - A once-through boiler has no drum at all. The feed pump holds the pressure, the firing holds the steam temperature, and losing the feed overheats the tubes within seconds.
+
+## Turbines vs piston engines
+
+- The governor valve throttles the steam, then the blading expands it, passing flow according to Stodola's ellipse law.
+- The work is the isentropic enthalpy drop from IAPWS-IF97 times the blading efficiency. The efficiency peaks at design speed and falls with wet exhaust (Baumann rule).
+- A turbine needs a good vacuum. Without a condenser its enthalpy drop is small, which is why Parsons added one in 1891.
+- It runs at 3000 rpm with a 2-pole alternator on its shaft, so the rotor has very little inertia. The governor must be fast, and it trips at 110 % overspeed.
 
 ## Playing the sandbox
 
@@ -175,11 +235,12 @@ What limits an engine's speed is its **mean piston speed**, 2 × stroke × rpm.
 ## How it works
 
 ```
-coal → furnace ─┬─ radiation + flues → boiler (M, U → p, level) ── feed pump ← feed heater ← (hotwell)
+coal → furnace ─┬─ radiation + flues → boiler (drum: M, U → p, level | once-through: walls → outlet) ← economizer ← feed pump
                 └─ superheater ─→ stop valve × Watt governor → valve chest → cylinders (HP → receiver → LP)
                                                                                  │
                flywheel ← crank ← piston ←───────────────────────────────────────┘     exhaust → air / condenser
                   └── belt → alternator (E = s·If, jXs, AVR) → breaker + relays → lamps / heater / motor
+   (or: stop valve → governor valve → turbine blading (Stodola, IF97) → condenser;  rotor → alternator at 3000 rpm)
 ```
 
 **Physics**
@@ -195,11 +256,19 @@ coal → furnace ─┬─ radiation + flues → boiler (M, U → p, level) ─�
 
 **Sources**
 - Every model is tied to its source in [docs/REFERENCES.md](docs/REFERENCES.md).
-- They include IAPWS-IF97, Åström & Bell (2000), Maxwell's *On Governors* (1868), Lighthill (1952), Kundur's *Power System Stability and Control*, and Baldan et al. (2015) on procedural engine sound.
+- They include:
+  - IAPWS-IF97, Åström & Bell (2000), Maxwell's *On Governors* (1868), Lighthill (1952), Kundur's *Power System Stability and Control*, and Baldan et al. (2015) on procedural engine sound.
+  - Stodola (1927) and Cooke (1985) on turbine flow, the IEEE turbine-governor models (1973, 2013), Fry (1924) on locomotive boilers, Babcock & Wilcox's *Steam*, and Benson-boiler models (Timo et al. 2011; Kim & Choi 2017).
+
+**Simplifications**
+- Region 3 of IF97 (near the critical point) is bridged linearly.
+- The supercritical cycle has no reheat and no regenerative feed heating.
+- The boilers are lumped (one pressure, one water store); a battery of boilers acts as one.
 
 ```
 src/core     constants, controls, lock-free buffers
-src/physics  steam tables, furnace, boiler, cylinder, mechanics, alternator, switchboard, condenser, bench
+src/physics  IF97 + steam tables, furnace, drum and once-through boilers, cylinder, turbine, mechanics,
+             alternator, switchboard, condenser, bench
 src/audio    DSP, sound model, simulator, demo scenario, audio device
 src/app      GLFW + Dear ImGui app, gauges, engineering-drawing view
 tests        doctest unit tests
@@ -209,7 +278,7 @@ tests        doctest unit tests
 
 - Campaign mode: grow a town's demand, buy upgrades, manage coal and water.
 - Time acceleration and smaller boilers (vertical / locomotive-type) where water management matters.
-- Steam turbines (Parsons) as the next step beyond the high-speed engine.
+- Reheat and regenerative (bleed-steam) feed heating for the turbine plants.
 - Parallel operation of several sets and synchronising to a grid.
 
 ## License
