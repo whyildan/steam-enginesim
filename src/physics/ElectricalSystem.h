@@ -36,7 +36,7 @@ struct ProtectionConfig {
     double overspeedPu   = 1.15;  // engine emergency stop (handled by Engine)
 };
 
-enum class TripReason { None, UnderFrequency, OverFrequency, OverCurrent, UnderVoltage, Overspeed, Manual, HotBearing };
+enum class TripReason { None, UnderFrequency, OverFrequency, OverCurrent, UnderVoltage, Overspeed, Manual, HotBearing, TubeOverheat };
 const char* tripReasonText(TripReason r);
 
 struct ElectricalInputs {

@@ -1226,7 +1226,105 @@ void EngineView::drawBoilerWaterTube(ImDrawList* dl, const Xf& xf, const Snapsho
 }
 
 void EngineView::drawBoilerOnceThrough(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt) {
-    drawBoilerWaterTube(dl, xf, s, cfg, mainY, flowAmt);   // replaced by the tower boiler drawing
+    // Two-pass (furnace + back pass) once-through boiler, drawn compressed in height:
+    // water-wall tubes around a pulverised-coal furnace, pendant superheater at the
+    // top, economizer in the back pass, start-up separator, no drum.
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float groundY = 0.0f;
+    const float f0 = 0.9f, f1 = 4.2f, fBot = 0.35f, fTop = 3.6f;   // furnace
+    const float b0 = 4.7f, b1 = 6.9f;                               // back pass
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    smokeX_ = 9.7f; smokeTop_ = 9.9f;
+    safetyX_ = 3.4f; safetyY_ = fTop + 0.75f;
+    whistleX_ = 2.0f; whistleY_ = fTop + 0.7f;
+    fireX0_ = f0 + 0.3f; fireX1_ = f1 - 0.3f; fireY0_ = 0.9f; fireY1_ = 2.6f;
+    waterX0_ = waterX1_ = 0.0f; waterY0_ = 0.0f; waterTop_ = -1.0f;     // no water space: no bubbles
+    heatX0_ = heatX1_ = 0.0f; heatY0_ = heatY1_ = -5.0f;
+    feedInX_ = b0 + 0.05f; feedInY_ = 0.55f;
+
+    // casing / steel structure
+    box(dl, xf, f0 - 0.25f, groundY, b1 + 0.25f, fTop + 0.35f, IM_COL32(226, 220, 205, 255), lw);
+    for (float x : {f0 - 0.25f, f1 + 0.25f, b1 + 0.25f})
+        dl->AddLine(xf.P(x, groundY), xf.P(x, fTop + 0.35f), kInk, lw * 1.2f);
+    // furnace gas space and back pass
+    {
+        const ImVec2 a = xf.P(f0, fTop), b = xf.P(f1, fBot);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.75f), fromVec(gasHot, 0.75f),
+                                    fromVec(gasHot, 0.95f), fromVec(gasHot, 0.95f));
+        dl->PushClipRect(mn(a, b), mx(a, b), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+        const ImVec2 c = xf.P(b0, fTop), d = xf.P(b1, fBot);
+        dl->AddRectFilledMultiColor(mn(c, d), mx(c, d), fromVec(gasCool, 0.85f), fromVec(gasCool, 0.85f),
+                                    fromVec(gasCool, 0.7f), fromVec(gasCool, 0.7f));
+    }
+    // water walls, glowing with the metal temperature
+    const float hotness = static_cast<float>(std::clamp((s.otMetalT - 650.0) / 300.0, 0.0, 1.0));
+    const ImU32 wallCol = lerpColor(IM_COL32(120, 130, 140, 255), IM_COL32(230, 90, 40, 255), hotness);
+    for (int side = 0; side < 2; ++side) {
+        const float xw = side == 0 ? f0 : f1;
+        for (int k = 0; k < 4; ++k) {
+            const float x = xw + (side == 0 ? 1.0f : -1.0f) * (0.04f + 0.06f * k);
+            dl->AddLine(xf.P(x, fBot), xf.P(x, fTop), wallCol, std::max(1.5f, xf.L(0.04f)));
+        }
+    }
+    for (int k = 0; k < 3; ++k) {   // spiral-wound lower furnace (hint)
+        const float y = 0.6f + k * 0.35f;
+        dl->AddLine(xf.P(f0, y), xf.P(f1, y + 0.25f), lerpColor(wallCol, kInk, 0.3f), 1.0f);
+    }
+    // pulverised-coal burners on the front wall
+    const float fl = static_cast<float>(std::min(1.0, s.burnRate / std::max(1e-3, cfg.firebox.maxFiringRate)));
+    for (int k = 0; k < 3; ++k) {
+        const float y = 0.9f + k * 0.45f;
+        box(dl, xf, f0 - 0.35f, y - 0.1f, f0, y + 0.1f, kMetal, thin);
+        if (fl > 0.02f) {
+            const ImVec2 a = xf.P(f0, y - 0.1f), b = xf.P(f0, y + 0.1f), c = xf.P(f0 + 0.4f + 1.4f * fl, y);
+            dl->AddTriangleFilled(a, b, c, fromVec(gasHot, 0.9f));
+        }
+    }
+    // pendant superheater from the roof, coloured by the steam outlet temperature
+    const ImU32 shc = fromVec(blackbody(s.otOutletT + 350.0), 1.0f);
+    for (int k = 0; k < 5; ++k) {
+        const float x = 2.4f + k * 0.35f;
+        dl->AddLine(xf.P(x, fTop), xf.P(x, fTop - 1.0f), kInk, std::max(2.5f, xf.L(0.07f)));
+        dl->AddLine(xf.P(x, fTop), xf.P(x, fTop - 1.0f), shc, std::max(1.5f, xf.L(0.045f)));
+    }
+    // back pass: horizontal superheater bank and the economizer
+    for (float y = 2.4f; y < fTop - 0.15f; y += 0.18f)
+        dl->AddLine(xf.P(b0 + 0.1f, y), xf.P(b1 - 0.1f, y), shc, std::max(1.5f, xf.L(0.04f)));
+    if (cfg.firebox.economizer.enabled) {
+        econBank(dl, xf, b0 + 0.08f, fBot + 0.15f, b1 - 0.08f, 1.9f, s, thin, false);
+        callouts_.push_back({12, b0 + 0.8f, 1.0f, 10.9f, -1.0f});
+    }
+    // division wall, flue to the chimney, fans
+    section(dl, xf, f1 + 0.1f, fBot + 0.6f, b0 - 0.1f, fTop + 0.3f, IM_COL32(200, 190, 170, 255), thin, 4.0f);
+    box(dl, xf, b1 + 0.25f, 0.3f, 9.25f, 0.9f, fromVec(gasCool, 0.85f), thin);
+    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);
+    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f);
+    const float fanAng = static_cast<float>(time_ * 25.0 * std::min(1.0, s.fanPower / 3000.0));
+    fan(dl, xf, 8.2f, 0.6f, 0.26f, fanAng, thin);   // induced draught
+    fan(dl, xf, 0.3f, 0.35f, 0.26f, fanAng, thin);  // forced draught
+    // outlet header, relief valve, whistle, start-up separator with its bypass
+    const ImU32 steamCol = fluid(s.pBoiler, pMax);
+    box(dl, xf, 2.2f, fTop + 0.35f, 4.1f, fTop + 0.6f, steamCol, thin, kInk, xf.L(0.12f));
+    box(dl, xf, safetyX_ - 0.09f, fTop + 0.6f, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, fTop + 0.6f, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    box(dl, xf, 7.35f, 1.6f, 7.75f, 3.2f, s.otBypass > 1e-3 ? kWater : steamCol, thin, kInk, xf.L(0.18f));
+    {
+        const ImVec2 bp[] = {{7.55f, 1.6f}, {7.55f, 0.15f}, {8.6f, 0.15f}, {8.6f, -0.2f}};
+        pipe(dl, xf, bp, 4, kWater, 0.06f, static_cast<float>(std::min(1.0, s.otBypass / 0.5)), flowAnim_, thin);
+    }
+    callouts_.push_back({1, 1.6f, fTop - 0.4f, 1.6f, 3.9f});
+    callouts_.push_back({2, 1.5f, 1.35f, 1.6f, -1.0f});
+    callouts_.push_back({3, 3.1f, fTop - 0.6f, 7.9f, -1.0f});
+
+    // steam from the outlet header to the main
+    const ImVec2 a[] = {{4.1f, fTop + 0.48f}, {7.55f, fTop + 0.48f}, {7.55f, 3.2f}};
+    pipe(dl, xf, a, 3, steamCol, 0.12f, flowAmt, flowAnim_, thin);
+    const ImVec2 b[] = {{7.55f, fTop + 0.48f}, {7.9f, fTop + 0.48f}, {7.9f, mainY}};
+    pipe(dl, xf, b, 3, steamCol, 0.12f, flowAmt, flowAnim_, thin);
+    mainX_ = 7.9f; mainCol_ = steamCol;
 }
 
 void EngineView::drawTurbine(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt, float valveX) {
@@ -1332,12 +1430,13 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
         const char* bn = cfg.boilerType == BoilerType::Lancashire ? "Lancashire boiler" :
                          cfg.boilerType == BoilerType::Locomotive ? "Loco-type boiler" :
                          cfg.boilerType == BoilerType::ScotchMarine ? "Scotch boiler" :
-                         cfg.boilerType == BoilerType::WaterTube ? "Water-tube boiler" : "Once-through";
+                         cfg.boilerType == BoilerType::WaterTube ? "Water-tube boiler" : "Once-through boiler";
         if (cfg.boilerCount > 1) add(" 1  %d x %-15s%.1f bar", cfg.boilerCount, bn, (s.pBoiler - kPatm) / 1e5);
         else add(" 1  %-19s%.1f bar, %.0f C", bn, (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
     }
     add(" 2  Furnace             %.0f C, %.0f kg/h coal", s.gasTemp - 273.15, s.burnRate * 3600.0);
-    if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
+    if (s.isOnceThrough) add(" 3  Superheater         %.0f C, walls %.0f C", s.otOutletT - 273.15, s.otMetalT - 273.15);
+    else if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
     add(" 4  Stop valve/governor %.0f %% open", s.effectiveRegulator * 100.0);
     if (s.isTurbine) {
         add(" 5  Steam turbine       %.1f -> %.2f bar", s.turbP1 / 1e5, s.turbP2 / 1e5);

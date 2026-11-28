@@ -140,17 +140,38 @@ TEST_CASE("Turbine overspeed trip on load rejection without the governor") {
     CHECK(s.rpm < 3000.0 * 1.25);
 }
 
-TEST_CASE("debug turbine runup" * doctest::skip()) {
+TEST_CASE("Supercritical once-through plant holds 250 bar / 540 C on load") {
     using namespace steam;
-    Engine e(Presets::turbineEarly());
+    const EngineConfig cfg = Presets::supercritical();
+    BenchOptions opt;
+    opt.demandKw = 0.6 * cfg.alternator.ratedKVA;
+    opt.seconds = 120.0;
+    opt.window = 20.0;
+    const BenchResult r = runBench(cfg, opt);
+    Engine e(cfg);
+    MESSAGE("supercritical: " << cfg.alternator.ratedKVA << " kVA, design flow " << cfg.turbine.designFlow << " kg/s; "
+            << r.kWe << " kWe at " << r.freq << " Hz, " << r.pBoilerBarG << " bar g, steam " << r.steamRate
+            << " kg/kWh, coal " << r.coalRate << " kg/kWh, eff " << r.overallEff * 100 << " %, cond " << r.pCondBar << " bar");
+    CHECK_FALSE(r.tripped);
+    CHECK(r.freqMin > 48.5);
+    CHECK(r.pBoilerBarG > 230.0);
+    // no reheat and no regenerative feed heating: well below a real ~40 % station
+    CHECK(r.overallEff > 0.22);
+}
+
+TEST_CASE("Once-through boiler trips on tube overheat when the feed is lost") {
+    using namespace steam;
+    Engine e(Presets::supercritical());
     ControlState c;
-    c.regulator = 1.0f; c.governor = true; c.autoFire = c.autoFeed = true; c.damper = 1.0f; c.coolingWater = 1.0f;
+    c.regulator = 1.0f; c.governor = true; c.autoFire = true; c.autoFeed = true; c.damper = 1.0f; c.coolingWater = 1.0f;
     const double dt = 1.0 / 48000.0;
-    for (int k = 0; k < 20; ++k) {
-        for (int i = 0; i < 48000; ++i) e.step(dt, c);
-        Snapshot s; e.fillSnapshot(s);
-        MESSAGE("t " << s.time << " rpm " << s.rpm << " flow " << s.turbFlow << " p0 " << s.pBoiler/1e5 << " p1 " << s.turbP1/1e5
-                << " p2 " << s.turbP2/1e5 << " dhs " << s.turbDhs/1e3 << " valve " << s.governorThrottle << " ind " << s.indicatedPower/1e3
-                << " fric " << s.frictionPower/1e3 << " gen " << s.genPower/1e3 << " os " << s.overspeedTrip << " trip " << s.tripReason << " bt " << s.bearingTrip << " ratedRpm " << s.ratedRpm);
-    }
+    for (int i = 0; i < static_cast<int>(20.0 / dt); ++i) e.step(dt, c);
+    c.autoFeed = false; c.injector = false;    // feed pump lost, fuel still on manual full
+    c.autoFire = false; c.firing = 1.0f;
+    for (int i = 0; i < static_cast<int>(60.0 / dt); ++i) e.step(dt, c);
+    Snapshot s;
+    e.fillSnapshot(s);
+    MESSAGE("metal " << s.otMetalT - 273.15 << " C  outlet " << s.otOutletT - 273.15 << " C  p " << s.pBoiler / 1e5);
+    CHECK(s.tubeTrip);
+    CHECK(s.firingActual == doctest::Approx(0.0));
 }

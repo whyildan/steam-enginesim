@@ -16,6 +16,7 @@ const char* tripReasonText(TripReason r) {
         case TripReason::UnderVoltage: return "under-voltage";
         case TripReason::Overspeed: return "engine overspeed";
         case TripReason::HotBearing: return "hot bearing (engine stopped)";
+        case TripReason::TubeOverheat: return "tube overheat (fuel tripped)";
         case TripReason::Manual: return "opened by operator";
     }
     return "";

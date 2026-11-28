@@ -136,10 +136,12 @@ void fitTurbine(EngineConfig& c, double etaDesign) {
     const double p0 = c.boiler.safetySetGauge + kPatm - 0.4e5;   // automatic fireman target
     double lo, hi;
     boilerEfficiencyRange(c.boilerType, lo, hi);
-    const double steamMax = c.firebox.maxFiringRate * c.firebox.lhv * 0.5 * (lo + hi) / 2.6e6;
-    t.designFlow = 0.85 * steamMax;
+    const bool ot = c.boilerType == BoilerType::OnceThrough;
     const double sh = c.firebox.superheater.enabled ? 60.0 + 90.0 * std::min(1.5, c.firebox.superheater.size) : 1.0;
-    const double T0 = SteamTables::tSat(std::min(p0, 16.5e6)) + sh;
+    const double T0 = ot ? c.onceThrough.designTemp : SteamTables::tSat(std::min(p0, 16.5e6)) + sh;
+    const double hSteam = IF97::props(p0, T0).h;
+    const double steamMax = c.firebox.maxFiringRate * c.firebox.lhv * 0.5 * (lo + hi) / std::max(1.0e6, hSteam - 2.0e5);
+    t.designFlow = 0.85 * steamMax;
     t.p1Design = 0.93 * p0;
     t.T1Design = T0;
     t.p2Design = 0.12e5;
@@ -161,6 +163,10 @@ void fitTurbine(EngineConfig& c, double etaDesign) {
     c.mech.viscous = 0.008 * S / (w * w);
     c.protection.overspeedPu = 1.10;
     c.lubrication = Lubrication::Forced;
+    // surface condenser sized for the turbine's exhaust (about 12 K terminal difference)
+    c.condenser.UA = std::max(c.condenser.UA, t.designFlow * 2.3e6 / 12.0);
+    c.condenser.coolingFlowMax = std::max(c.condenser.coolingFlowMax, t.designFlow * 2.3e6 / (4186.0 * 9.0));
+    c.condenser.pipeArea = std::max(c.condenser.pipeArea, 0.3 * t.designFlow);
 }
 
 double EngineConfig::ratedEngineRpm() const {
@@ -411,6 +417,28 @@ EngineConfig Presets::turbineWaterTube() {
     return c;
 }
 
+EngineConfig Presets::supercritical() {
+    // Benson-type once-through boiler at supercritical pressure feeding a modern
+    // condensing turbine (cf. Philo 6, 1957: 310 bar / 621 C; here 250 bar / 540 C,
+    // no reheat, no regenerative feed heating)
+    EngineConfig ref = base();
+    ref.primeMover = PrimeMover::Turbine;
+    ref.boiler.safetySetGauge = 250.0e5;
+    ref.boiler.initialPressure = 250.0e5;
+    EngineConfig e = ref;
+    applyBoilerType(e, BoilerType::OnceThrough);
+    e.firebox.maxFiringRate = 0.30;              // 1.1 t/h of pulverised coal
+    EngineConfig c = scaleHardware(ref, e, false);
+    c.firebox.superheater.enabled = false;       // the once-through boiler superheats in its own pass
+    c.feedHeater.enabled = true;
+    c.onceThrough.designTemp = 813.15;
+    fitTurbine(c, 0.86);
+    c.injectorFlow = 1.8 * c.turbine.designFlow;
+    c.name = "Supercritical: once-through boiler 250 bar + modern turbine";
+    c.key = "supercritical";
+    return c;
+}
+
 EngineConfig Presets::byName(const std::string& full) {
     // "preset:boiler" swaps the boiler type of a preset (same firing capacity)
     const auto colon = full.find(':');
@@ -432,11 +460,12 @@ EngineConfig Presets::byName(const std::string& full) {
     if (name == "highspeed" || name == "high-speed") return highSpeed();
     if (name == "turbine") return turbineEarly();
     if (name == "turbinewt") return turbineWaterTube();
+    if (name == "supercritical") return supercritical();
     return basic();
 }
 
 const std::vector<std::string>& Presets::names() {
-    static const std::vector<std::string> n{"basic", "improved", "best", "highspeed", "turbine", "turbinewt"};
+    static const std::vector<std::string> n{"basic", "improved", "best", "highspeed", "turbine", "turbinewt", "supercritical"};
     return n;
 }
 

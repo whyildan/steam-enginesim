@@ -8,6 +8,7 @@
 #include "physics/ElectricalSystem.h"
 #include "physics/Firebox.h"
 #include "physics/Mechanics.h"
+#include "physics/OnceThroughBoiler.h"
 #include "physics/Turbine.h"
 
 #include <string>
@@ -77,6 +78,7 @@ struct EngineConfig {
     double injectorSteamRatio = 0.07; // sound/visual only
 
     TurbineConfig turbine;            // used when primeMover == Turbine
+    OnceThroughConfig onceThrough;    // used when boilerType == OnceThrough (sized by the Engine)
     CondenserConfig condenser;
     FeedHeaterConfig feedHeater;
     MechanicsConfig mech;
@@ -142,6 +144,7 @@ namespace Presets {
     EngineConfig highSpeed();  // enclosed high-speed compound, forced lubrication, 500 rpm direct-coupled
     EngineConfig turbineEarly();   // Lancashire boilers + early Parsons condensing turbine (c.1900)
     EngineConfig turbineWaterTube(); // water-tube boiler 40 bar / ~400 C + multi-stage turbine
+    EngineConfig supercritical();  // once-through boiler 250 bar / 540 C + modern turbine
     EngineConfig byName(const std::string& name);   // "preset" or "preset:boiler"
     const std::vector<std::string>& names();
 }

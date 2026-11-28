@@ -17,6 +17,7 @@
 #include "physics/EngineSnapshot.h"
 #include "physics/Firebox.h"
 #include "physics/Mechanics.h"
+#include "physics/OnceThroughBoiler.h"
 #include "physics/Turbine.h"
 
 #include <vector>
@@ -32,6 +33,8 @@ public:
     const EngineConfig& config() const { return cfg_; }
     const EngineFrame& frame() const { return frame_; }
     const Boiler& boiler() const { return boiler_; }
+    const OnceThroughBoiler& onceThrough() const { return otb_; }
+    bool isOnceThrough() const { return ot_; }
     const Firebox& firebox() const { return firebox_; }
     const Alternator& alternator() const { return alt_; }
     const ElectricalSystem& electrical() const { return elec_; }
@@ -59,6 +62,9 @@ public:
 private:
     void slowStep(double dt, const ControlState& c);
     static MechanicsConfig governedMech(const EngineConfig& cfg);
+    static OnceThroughConfig sizeOnceThrough(const EngineConfig& cfg);
+    double boilerPressure() const { return ot_ ? otb_.pressure() : boiler_.pressure(); }
+    double steamTemperature() const { return ot_ ? otb_.outletTemp() : boiler_.temperature() + firebox_.superheatDelta(); }
 
     EngineConfig cfg_;
     Firebox firebox_;
@@ -69,6 +75,10 @@ private:
     Mechanics mech_;
     Turbine turb_;
     bool turbine_ = false;
+    OnceThroughBoiler otb_;
+    bool ot_ = false;
+    bool tubeTrip_ = false;
+    double otFeedCmd_ = 0, otFeedInteg_ = 0;
     Alternator alt_;
     ElectricalSystem elec_;
     EngineFrame frame_;
@@ -87,7 +97,7 @@ private:
     // bearings / running gear
     double bearingT_ = 0, speedRatio_ = 0;
     bool bearingTrip_ = false;
-    int lastReset_ = 0;
+    int lastReset_ = 0, lastResetOt_ = 0;
     bool firstStep_ = true;
 };
 

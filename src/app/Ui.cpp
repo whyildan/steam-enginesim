@@ -32,8 +32,9 @@ void helpMarker(const char* text) {
 
 const char* kPresetNames[] = {"Basic: single cylinder", "Improved: twin + superheater + feed heater",
                               "Best: compound + superheater + condenser", "High-speed: 500 rpm enclosed compound",
-                              "Turbine: Lancashire + early Parsons", "Turbine: water-tube 40 bar"};
-constexpr int kPresetCount = 6;
+                              "Turbine: Lancashire + early Parsons", "Turbine: water-tube 40 bar",
+                              "Supercritical: once-through 250 bar + turbine"};
+constexpr int kPresetCount = 7;
 } // namespace
 
 Ui::Ui(Simulator& sim, AudioDevice& audio, const EngineConfig& cfg, bool demo)
@@ -257,7 +258,9 @@ void Ui::controlsPanel() {
     // ---- fire & water ----
     ImGui::SeparatorText("Fire");
     ch |= ImGui::Checkbox("Automatic fireman", &ctl_.autoFire);
-    helpMarker("Holds boiler pressure 0.4 bar below the safety valve by adjusting the firing rate.");
+    helpMarker(cfg_.boilerType == BoilerType::OnceThrough
+                   ? "Once-through: the firing holds the steam outlet temperature (fuel/water ratio); the feed pump holds the pressure."
+                   : "Holds boiler pressure 0.4 bar below the safety valve by adjusting the firing rate.");
     if (ctl_.autoFire) ImGui::BeginDisabled();
     ch |= ImGui::SliderFloat("Firing rate (Q/E)", &ctl_.firing, 0.0f, 1.0f, "%.2f");
     if (ctl_.autoFire) ImGui::EndDisabled();
@@ -272,8 +275,14 @@ void Ui::controlsPanel() {
     if (ctl_.autoFeed) ImGui::BeginDisabled();
     ch |= ImGui::SliderFloat("Feed valve (Z/X)", &ctl_.feedValve, 0.0f, 1.0f, "%.2f");
     if (ctl_.autoFeed) ImGui::EndDisabled();
-    ImGui::Text("  feed %.2f kg/s at %.0f C, evaporating %.2f", snap_.injectorFeed, snap_.feedTemp - 273.15,
-                std::max(0.0, snap_.steamGen));
+    if (snap_.isOnceThrough) {
+        ImGui::Text("  feed %.2f kg/s (min %.2f), walls %.0f C", snap_.injectorFeed, snap_.otMinFeed, snap_.otMetalT - 273.15);
+        if (snap_.otBypass > 1e-3) ImGui::TextColored(ImVec4(1, 0.8f, 0.4f, 1), "  below Benson load: %.2f kg/s bypassed", snap_.otBypass);
+        if (snap_.otWet) ImGui::TextColored(ImVec4(1, 0.5f, 0.3f, 1), "  WET STEAM at the outlet!");
+    } else {
+        ImGui::Text("  feed %.2f kg/s at %.0f C, evaporating %.2f", snap_.injectorFeed, snap_.feedTemp - 273.15,
+                    std::max(0.0, snap_.steamGen));
+    }
     if (cfg_.condenser.enabled) {
         ch |= ImGui::SliderFloat("Condenser water", &ctl_.coolingWater, 0.0f, 1.0f, "%.2f");
         helpMarker("Circulating water through the condenser. Less water = worse vacuum = less power.");
@@ -503,7 +512,12 @@ void Ui::gaugesPanel() {
         for (int i = 0; i < 9; ++i) {
             ImGui::TableNextColumn();
             const float w = ImGui::GetContentRegionAvail().x;
-            if (i == 2) {
+            if (i == 2 && s.isOnceThrough) {
+                // no drum, no water level: the steam outlet temperature is what the fireman watches
+                const ui::DialSpec t{"Steam out", "C", static_cast<float>(s.otOutletT - 273.15), 0.0f, 700.0f, 600.0f,
+                                     -1e30f, 520.0f, 560.0f, 0};
+                ui::DialGauge(t, w);
+            } else if (i == 2) {
                 // water gauge glass, centred in its cell and as tall as a dial
                 const float h = w - 10.0f - ImGui::GetTextLineHeight() * 0.5f;
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w * 0.5f - 22.0f);
@@ -523,7 +537,8 @@ void Ui::gaugesPanel() {
         lamp("Tripped", s.tripReason > 1 && s.tripReason != 6, IM_COL32(255, 60, 40, 255));
         lamp("Safety valve", s.safetyOpen, IM_COL32(255, 200, 60, 255));
         lamp("Under-frequency", s.ufTimer > 0.0, IM_COL32(255, 160, 40, 255));
-        lamp("LOW WATER", s.lowWater, IM_COL32(255, 50, 40, 255));
+        if (s.isOnceThrough) lamp("TUBE OVERHEAT", s.tubeTrip, IM_COL32(255, 50, 40, 255));
+        else lamp("LOW WATER", s.lowWater, IM_COL32(255, 50, 40, 255));
         lamp("Over-current", s.ocTimer > 0.0, IM_COL32(255, 160, 40, 255));
         lamp("Black smoke", s.airExcess < 1.0 && s.burnRate > 0.01, IM_COL32(150, 150, 150, 255));
         ImGui::EndTable();

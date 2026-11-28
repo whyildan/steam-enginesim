@@ -15,9 +15,10 @@ constexpr double kHfgFeed = 2.25e6;
 }
 
 Engine::Engine(const EngineConfig& cfg)
-    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(governedMech(cfg)), turb_(cfg.turbine),
+    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(governedMech(cfg)), turb_(cfg.turbine), otb_(sizeOnceThrough(cfg)),
       alt_(cfg.alternator), elec_(cfg.load, cfg.protection, cfg.alternator.ratedKVA) {
     turbine_ = cfg_.primeMover == PrimeMover::Turbine;
+    ot_ = cfg_.boilerType == BoilerType::OnceThrough;
     const auto phases = turbine_ ? std::vector<double>{} : cfg_.cylinderPhases();
     for (size_t i = 0; i < phases.size() && i < static_cast<size_t>(kMaxCylinders); ++i) {
         const bool lp = cfg_.layout == Layout::TandemCompound && i == 1;
@@ -29,6 +30,21 @@ Engine::Engine(const EngineConfig& cfg)
 
 // The governor's spindle gearing is chosen for the engine speed that gives
 // rated frequency, as a builder would for the set it is fitted to.
+// The once-through boiler is sized from the firing capacity and operated at the
+// safety-valve setting less the usual margin, at the configured outlet temperature.
+OnceThroughConfig Engine::sizeOnceThrough(const EngineConfig& cfg) {
+    OnceThroughConfig o = cfg.onceThrough;
+    o.designPressure = cfg.boiler.safetySetGauge + kPatm - 0.4e5;
+    const double hOut = IF97::props(o.designPressure, o.designTemp).h;
+    o.designFlow = cfg.firebox.maxFiringRate * cfg.firebox.lhv * 0.92 / std::max(1.0e6, hOut - 4.0e5);
+    const double k = cfg.firebox.maxFiringRate / 0.3;
+    o.metalCapacity = 1.5e6 * k;   // the hot tube metal (fast to overheat without flow)
+    o.alphaA = 1.0e6 * k;
+    o.volume = 1.5 * k;
+    o.reliefArea = 1.5e-3 * k;
+    return o;
+}
+
 MechanicsConfig Engine::governedMech(const EngineConfig& cfg) {
     MechanicsConfig m = cfg.mech;
     m.governorRatio = Mechanics::ratioForSpeed(m, cfg.ratedEngineRpm() * kTwoPi / 60.0);
@@ -40,6 +56,10 @@ void Engine::reset() {
     boiler_.reset();
     mech_.reset();
     turb_.reset();
+    otb_.reset();
+    tubeTrip_ = false;
+    otFeedInteg_ = 0.0;
+    otFeedCmd_ = ot_ ? otb_.config().designFlow * 0.6 / std::max(1e-3, cfg_.injectorFlow) : 0.0;
     alt_.reset();
     elec_.reset();
     cond_.reset();
@@ -69,11 +89,15 @@ void Engine::step(double dt, const ControlState& c) {
     if (firstStep_) {
         slowDecimation_ = std::max(1, static_cast<int>(std::lround(0.001 / dt)));
         lastReset_ = c.resetTrips;
+        lastResetOt_ = c.resetTrips;
         firstStep_ = false;
     }
     lastControls_ = c;
     const SatProps& bp = boiler_.props();
-    const FlowEnd boilerEnd{bp.p, bp.rhoG()};
+    const double pB = boilerPressure();
+    const double rhoB = ot_ ? otb_.density() : bp.rhoG();
+    const double tSteam = steamTemperature();
+    const FlowEnd boilerEnd{pB, rhoB};
     const FlowEnd atm{kPatm, kRhoAir};
     const bool compound = cfg_.layout == Layout::TandemCompound;
 
@@ -87,17 +111,21 @@ void Engine::step(double dt, const ControlState& c) {
         if (!overspeedTrip_) elec_.forceTrip(TripReason::Overspeed);
         overspeedTrip_ = true;
     }
+    if (c.resetTrips != lastResetOt_) {
+        lastResetOt_ = c.resetTrips;
+        if (otb_.metalTemp() < 800.0) tubeTrip_ = false;
+    }
 
     double mOut = 0.0, jetV = 0.0, mD = 0.0;
     if (!turbine_) {
         // --- stop valve x governor --------------------------------------------------
         regEff_ = clampd(c.regulator, 0.0, 1.0);
         if (c.governor) regEff_ *= mech_.governorThrottle();
-        if (overspeedTrip_ || bearingTrip_) regEff_ = 0.0;
+        if (overspeedTrip_ || bearingTrip_ || tubeTrip_) regEff_ = 0.0;
         const double regArea = cfg_.regulatorArea * std::pow(regEff_, 1.5);
         regFlow_ = Orifice::massFlow(regArea, 0.80, boilerEnd, {chest_.p(), chest_.rho()}, kZeuner);
         // superheated steam enters the chest above saturation temperature
-        const double hReg = regFlow_ >= 0 ? GasVolume::cp * (bp.T + firebox_.superheatDelta()) : chest_.h();
+        const double hReg = regFlow_ >= 0 ? GasVolume::cp * tSteam : chest_.h();
 
         whistleFlow_ = std::max(0.0, Orifice::massFlow(cfg_.whistleArea * clampd(c.whistle, 0.0, 1.0), 0.75,
                                                        boilerEnd, atm, kZeuner));
@@ -168,7 +196,8 @@ void Engine::step(double dt, const ControlState& c) {
         mOut = regFlow_;
         const double hOut = turb_.h2(mech_.omega());
         if (cfg_.condenser.enabled) {
-            cond_.step(dt, mOut, mOut * hOut, c.coolingWater);
+            const double mB = ot_ ? otb_.bypassFlow() : 0.0;   // Benson start-up bypass
+            cond_.step(dt, mOut + mB, mOut * hOut + mB * otb_.outletEnthalpy(), c.coolingWater);
             jetV = 0.0;
             exhaust_.setState(cond_.pressure(), 320.0, cfg_.exhaustVolume);
         } else {
@@ -183,7 +212,7 @@ void Engine::step(double dt, const ControlState& c) {
 
     // --- feed pump ----------------------------------------------------------------------------
     const bool pumpOn = c.injector || c.autoFeed;
-    if (c.autoFeed) feedValveCmd_ = clampd(0.45 + 8.0 * (0.74 - boiler_.level()), 0.0, 1.0);
+    if (c.autoFeed) feedValveCmd_ = ot_ ? otFeedCmd_ : clampd(0.45 + 8.0 * (0.74 - boiler_.level()), 0.0, 1.0);
     else feedValveCmd_ = c.feedValve;
     feed_ = pumpOn ? cfg_.injectorFlow * feedValveCmd_ : 0.0;
 
@@ -226,15 +255,15 @@ void Engine::step(double dt, const ControlState& c) {
     double pCylMax = 0;
     for (auto& cy : cyl_) pCylMax = std::max({pCylMax, cy.head().gas.p(), cy.crank().gas.p()});
     f.drainJetVel = std::sqrt(std::max(0.0, 2.0 * (pCylMax - kPatm) / 0.8));
-    f.safetyFlow = boiler_.safety().flow;
-    f.safetyJetVel = boiler_.safety().lift > 0.01 ? 450.0 : 0.0;
+    f.safetyFlow = ot_ ? otb_.reliefFlow() : boiler_.safety().flow;
+    f.safetyJetVel = (ot_ ? otb_.reliefFlow() > 1e-3 : boiler_.safety().lift > 0.01) ? 450.0 : 0.0;
     f.whistleFlow = whistleFlow_;
     f.whistleValve = c.whistle;
     f.whistleJetVel = Orifice::jetVelocity(whistleFlow_, cfg_.whistleArea * std::max(0.05f, c.whistle),
-                                           bp.rhoG(), bp.p, kPatm, kZeuner);
+                                           rhoB, pB, kPatm, kZeuner);
     f.injectorSteam = feed_ * cfg_.injectorSteamRatio;
-    f.boilerPressure = bp.p;
-    f.boilerTemp = bp.T;
+    f.boilerPressure = pB;
+    f.boilerTemp = ot_ ? otb_.outletTemp() : bp.T;
     f.burnRate = firebox_.burnRate();
     f.airFlow = firebox_.airFlow();
     f.heatRelease = firebox_.heatRelease();
@@ -250,7 +279,7 @@ void Engine::step(double dt, const ControlState& c) {
     f.isTurbine = turbine_;
     f.turbFlow = turbine_ ? turb_.flow() : 0.0;
     f.turbValve = turbine_ ? turb_.opening() : 0.0;
-    f.turbP0 = bp.p;
+    f.turbP0 = pB;
     f.turbP1 = turbine_ ? turb_.p1() : 0.0;
     f.bearingDistress = std::max(0.0, speedRatio_ - 0.9) + std::max(0.0, (bearingT_ - kTamb - 60.0) / 60.0);
     f.genFreq = alt_.frequency();
@@ -269,8 +298,8 @@ void Engine::slowStep(double dt, const ControlState& c) {
     // Equilibrium rise ~ 50 K x r^3: warm at the limit, smoking at ~1.3x.
     if (turbine_) {
         const double p2 = cfg_.condenser.enabled ? cond_.pressure() : kPatm * 1.02;
-        turb_.step(dt, boiler_.pressure(), boiler_.temperature() + firebox_.superheatDelta(), c.regulator,
-                   c.governor, c.governorSet, p2, mech_.omega(), overspeedTrip_);
+        turb_.step(dt, boilerPressure(), steamTemperature(), c.regulator,
+                   c.governor, c.governorSet, p2, mech_.omega(), overspeedTrip_ || tubeTrip_);
         speedRatio_ = 0.0;
     } else {
         const double rpm = std::abs(mech_.omega()) * 60.0 / kTwoPi;
@@ -285,7 +314,16 @@ void Engine::slowStep(double dt, const ControlState& c) {
     }
 
     // automatic fireman: PI on boiler pressure, target 0.4 bar below the safety valve
-    if (c.autoFire) {
+    if (c.autoFire && ot_) {
+        // once-through: the firing holds the outlet temperature (fuel/water ratio)
+        const OnceThroughConfig& oc = otb_.config();
+        const double hT = IF97::props(otb_.pressure(), oc.designTemp).h;
+        const double ff = (accFeed_ / dt) * std::max(0.0, hT - kCpWater * (feedTempBoiler_ - 273.15))
+                        / (cfg_.firebox.lhv * 0.9 * cfg_.firebox.maxFiringRate);
+        const double err = (oc.designTemp - otb_.outletTemp()) / 40.0;
+        autoFireInteg_ = clampd(autoFireInteg_ + 0.05 * err * dt, -0.4, 0.4);
+        firingCmd_ = clampd(ff + 0.4 * err + autoFireInteg_, 0.0, 1.0);
+    } else if (c.autoFire) {
         const double err = (boiler_.safetySetAbs() - 0.4e5 - boiler_.pressure()) / 1e5;
         autoFireInteg_ = clampd(autoFireInteg_ + 0.06 * err * dt, -0.5, 0.8);
         firingCmd_ = clampd(0.3 + 1.5 * err + autoFireInteg_, 0.0, 1.0);
@@ -303,14 +341,31 @@ void Engine::slowStep(double dt, const ControlState& c) {
     const double feedAvg = accFeed_ / dt;
 
     // furnace: draught from the blast pipe (exhaust to air) or fans; economizer on the feed
-    FireboxInputs fi{firingCmd_, c.damper, boiler_.temperature(), steamFlowS_};
+    if (tubeTrip_) firingCmd_ = 0.0;   // master fuel trip
+    FireboxInputs fi{firingCmd_, c.damper, ot_ ? otb_.fluidTemp() : boiler_.temperature(), ot_ ? 0.0 : steamFlowS_};
     fi.exhaustFlow = cfg_.condenser.enabled ? -1.0 : accExhaust_ / dt;
     fi.feedFlow = feedAvg;
     fi.feedTemp = feedTemp_;
-    fi.feedMaxTemp = boiler_.temperature() - 15.0;
+    fi.feedMaxTemp = ot_ ? 560.0 : boiler_.temperature() - 15.0;
     const double q = firebox_.step(dt, fi);
     feedTempBoiler_ = feedTemp_ + (feedAvg > 1e-4 ? firebox_.economizerPower() / (feedAvg * kCpWater) : 0.0);
-    boiler_.step(dt, q, accSteam_ / dt, feedAvg, feedTempBoiler_);
+    if (ot_) {
+        otb_.step(dt, q, feedAvg, feedTempBoiler_, accSteam_ / dt);
+        if (otb_.overheated() && !tubeTrip_) {
+            tubeTrip_ = true;
+            elec_.forceTrip(TripReason::TubeOverheat);
+        }
+        // feed pump: PI on the outlet pressure around the steam drawn, never below the Benson minimum
+        if (c.autoFeed) {
+            const OnceThroughConfig& oc = otb_.config();
+            const double err = (oc.designPressure - otb_.pressure()) / 1e5;
+            otFeedInteg_ = clampd(otFeedInteg_ + 0.004 * err * dt, -0.5 * oc.designFlow, 0.5 * oc.designFlow);
+            const double want = steamFlowS_ + 0.02 * err + otFeedInteg_;
+            otFeedCmd_ = clampd(std::max(want, otb_.minFeed()) / std::max(1e-3, cfg_.injectorFlow), 0.0, 1.0);
+        }
+    } else {
+        boiler_.step(dt, q, accSteam_ / dt, feedAvg, feedTempBoiler_);
+    }
 
     // electrical side
     ElectricalInputs ei;
@@ -334,7 +389,7 @@ void Engine::slowStep(double dt, const ControlState& c) {
     fanS_ += (firebox_.fanPower() - fanS_) * a;
     steamFlowS_ += (accSteam_ / dt - whistleFlow_ - steamFlowS_) * a;
     elecS_ += (alt_.powerW() - elecS_) * a;
-    totalSafety_ += boiler_.safety().flow * dt;
+    totalSafety_ += (ot_ ? otb_.reliefFlow() : boiler_.safety().flow) * dt;
     totalBurnt_ += firebox_.burnRate() * dt;
     const double makeup = cfg_.condenser.enabled ? std::max(0.0, feedAvg - cond_.condensateRate()) : feedAvg;
     totalWater_ += makeup * dt;
@@ -356,6 +411,24 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.safetySetAbs = boiler_.safetySetAbs();
     s.crownLevel = cfg_.boiler.crownSheetLevel;
     s.lowWater = boiler_.lowWater();
+    s.isOnceThrough = ot_;
+    s.tubeTrip = tubeTrip_;
+    s.steamEnthalpy = ot_ ? otb_.outletEnthalpy() : boiler_.props().hg + 2050.0 * firebox_.superheatDelta();
+    if (ot_) {
+        s.pBoiler = otb_.pressure();
+        s.tBoiler = otb_.fluidTemp();
+        s.level = s.levelApparent = 0.5;
+        s.lowWater = false;
+        s.steamGen = feed_;
+        s.safetySetAbs = 1.08 * otb_.config().designPressure;
+        s.safetyFlow = otb_.reliefFlow();
+        s.safetyOpen = otb_.reliefFlow() > 1e-3;
+        s.otMetalT = otb_.metalTemp();
+        s.otOutletT = otb_.outletTemp();
+        s.otBypass = otb_.bypassFlow();
+        s.otWet = otb_.wetOutlet();
+        s.otMinFeed = otb_.minFeed();
+    }
 
     s.gasTemp = firebox_.gasTemp();
     s.burnRate = firebox_.burnRate();
@@ -367,7 +440,8 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.airFlow = firebox_.airFlow();
     s.firingActual = firingCmd_;
     s.superheat = firebox_.superheatDelta();
-    s.steamTemp = boiler_.temperature() + firebox_.superheatDelta();
+    s.steamTemp = steamTemperature();
+    if (ot_) s.superheat = otb_.pressure() < IF97::kPc ? std::max(0.0, otb_.outletTemp() - SteamTables::tSat(otb_.pressure())) : 0.0;
     s.superheatPower = firebox_.superheatPower();
     s.boilerType = cfg_.boilerType;
     s.econPower = firebox_.economizerPower();
@@ -472,7 +546,8 @@ void Engine::fillSnapshot(Snapshot& s) const {
     // Coal per kWh from the steam actually used (heat it carries / boiler efficiency),
     // so energy going into or out of the boiler's large heat store does not distort it.
     const SatProps& sp = boiler_.props();
-    const double steamHeat = steamFlowS_ * (sp.hg + 2050.0 * firebox_.superheatDelta() - kCpWater * (feedTemp_ - 273.15));
+    const double hSteam = ot_ ? otb_.outletEnthalpy() : sp.hg + 2050.0 * firebox_.superheatDelta();
+    const double steamHeat = steamFlowS_ * (hSteam - kCpWater * (feedTemp_ - 273.15));
     const double boilerEff = fuelP_ > 1.0 ? clampd(steamP_ / fuelP_, 0.3, 0.9) : 0.7;
     const double coalSteady = steamHeat / (boilerEff * cfg_.firebox.lhv); // kg/s
     s.coalRate = pe > 1.0 ? coalSteady * 3600.0 / pe : 0.0;
@@ -515,7 +590,7 @@ void Engine::fillSnapshot(Snapshot& s) const {
 void Engine::fillTelemetry(TelemetrySample& t) const {
     t.t = static_cast<float>(time_);
     t.crank = static_cast<float>(crankAngle());
-    t.pBoiler = static_cast<float>(boiler_.pressure());
+    t.pBoiler = static_cast<float>(boilerPressure());
     t.pChest = static_cast<float>(chest_.p());
     t.pExhaust = static_cast<float>(exhaust_.p());
     t.mExhaust = static_cast<float>(frame_.exhaustFlow);

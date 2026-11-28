@@ -103,8 +103,7 @@ BenchResult runBench(const EngineConfig& cfgIn, const BenchOptions& opt) {
             e.fillSnapshot(s);
             sumInd += s.indicatedPower;
             // heat carried away by the steam: h_g + superheat - feed enthalpy
-            const SatProps sp = SteamTables::sat(s.pBoiler);
-            sumHeat += e.steamToEngine() * (sp.hg + 2050.0 * s.superheat - kCpWater * (s.feedTemp - 273.15));
+            sumHeat += e.steamToEngine() * (s.steamEnthalpy - kCpWater * (s.feedTemp - 273.15));
             ++samples;
         }
     }

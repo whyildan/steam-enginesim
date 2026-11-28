@@ -77,6 +77,10 @@ struct Snapshot {
     double speedRatio = 0;        // duty / limit (1 = at the limit)
     double bearingTemp = 0;       // K
     bool bearingTrip = false;
+    // once-through boiler
+    bool isOnceThrough = false, tubeTrip = false, otWet = false;
+    double otMetalT = 0, otOutletT = 0, otBypass = 0, otMinFeed = 0;
+    double steamEnthalpy = 0;     // J/kg, steam leaving the boiler (incl. superheat)
     // steam turbine
     bool isTurbine = false;
     double turbFlow = 0, turbP1 = 0, turbT1 = 0, turbP2 = 0, turbEta = 0, turbDhs = 0, turbX2 = 1;
