@@ -161,7 +161,7 @@ void Ui::frame(float dt) {
     if (ImGui::Begin("Indicator diagram & history", nullptr, kPanel)) plotsPanel();
     ImGui::End();
 
-    const float gaugeH = ds.y * 0.56f;
+    const float gaugeH = ds.y * 0.64f;
     ImGui::SetNextWindowPos(ImVec2(ds.x - rightW, 0));
     ImGui::SetNextWindowSize(ImVec2(rightW, gaugeH));
     if (ImGui::Begin("Switchboard & gauges", nullptr, kPanel)) gaugesPanel();
@@ -336,37 +336,54 @@ void Ui::setupPanel() {
 void Ui::gaugesPanel() {
     const Snapshot& s = snap_;
     const float setBar = bar(s.safetySetAbs);
-    const float maxBar = std::ceil(setBar * 1.33f / 2.0f) * 2.0f;
-    ui::DialGauge("Boiler", "bar", bar(s.pBoiler), maxBar, setBar, 62.0f);
-    ImGui::SameLine();
-    ui::DialGauge("Steam chest", "bar", bar(s.pChest), maxBar, setBar, 62.0f);
-    ImGui::SameLine();
-    ui::GaugeGlass("Water", static_cast<float>(s.level), static_cast<float>(s.levelApparent),
-                   static_cast<float>(s.crownLevel), 40.0f, 118.0f);
+    const float maxBar = std::ceil(setBar * 1.3f / 2.0f) * 2.0f;
     const float kva = static_cast<float>(cfg_.alternator.ratedKVA);
-    ui::DialGauge("Power", "kW", static_cast<float>(s.genPower / 1e3), kva * 1.25f, kva, 52.0f, 5);
-    ImGui::SameLine();
-    ui::DialGauge("Volts", "V", static_cast<float>(s.genVoltage), 500.0f, 460.0f, 52.0f, 5);
-    ImGui::SameLine();
     const float iRated = kva * 1e3f / (1.732f * static_cast<float>(cfg_.alternator.ratedVoltage));
-    ui::DialGauge("Amps", "A", static_cast<float>(s.genCurrent), iRated * 1.5f, iRated * 1.2f, 52.0f, 5);
-    ui::FrequencyReeds("Frequency", static_cast<float>(s.genFreq), ImVec2(ImGui::GetContentRegionAvail().x, 46.0f));
+    const float vRated = static_cast<float>(cfg_.alternator.ratedVoltage);
+    const float rpmRated = static_cast<float>(cfg_.alternator.ratedFreq * 60.0 / cfg_.alternator.polePairs / cfg_.alternator.beltRatio);
 
-    ImGui::BeginGroup();
-    ui::Lamp("Breaker closed", s.breakerClosed, IM_COL32(60, 220, 80, 255));
-    ui::Lamp("Tripped", s.tripReason > 1 && s.tripReason != 6, IM_COL32(255, 60, 40, 255));
-    ui::Lamp("Under-frequency", s.ufTimer > 0.0, IM_COL32(255, 160, 40, 255));
-    ui::Lamp("Over-current", s.ocTimer > 0.0, IM_COL32(255, 160, 40, 255));
-    ImGui::EndGroup();
-    ImGui::SameLine(190);
-    ImGui::BeginGroup();
-    ui::Lamp("Overspeed trip", s.overspeedTrip, IM_COL32(255, 60, 40, 255));
-    ui::Lamp("Safety valve", s.safetyOpen, IM_COL32(255, 200, 60, 255));
-    ui::Lamp("LOW WATER", s.lowWater, IM_COL32(255, 50, 40, 255));
-    ui::Lamp("Black smoke", s.airExcess < 1.0 && s.burnRate > 0.01, IM_COL32(150, 150, 150, 255));
-    ImGui::EndGroup();
-    ImGui::Text("%.0f rpm   pf %.2f   %.0f kvar   field %.2f pu", s.rpm, s.genPf, s.genReactive / 1e3, s.genField);
-    if (s.motorStarting) ImGui::TextColored(ImVec4(1, 0.7f, 0.2f, 1), "motor starting...");
+    ui::DialSpec d[9];
+    d[0] = {"Boiler", "bar", bar(s.pBoiler), 0.0f, maxBar, setBar};
+    d[1] = {"Steam chest", "bar", bar(s.pChest), -1.0f, maxBar, setBar};
+    d[3] = {"Power", "kW", static_cast<float>(s.genPower / 1e3), 0.0f, kva * 1.25f, kva, -1e30f, 0, 0, 0};
+    d[4] = {"Volts", "V", static_cast<float>(s.genVoltage), 0.0f, vRated * 1.25f, vRated * 1.1f, -1e30f,
+            vRated * 0.95f, vRated * 1.05f, 0};
+    d[5] = {"Amps", "A", static_cast<float>(s.genCurrent), 0.0f, iRated * 1.5f, iRated * 1.2f, -1e30f, 0, 0, 0};
+    d[6] = {"Frequency", "Hz", static_cast<float>(s.genFreq), 45.0f, 55.0f, 52.5f, 47.5f, 49.5f, 50.5f, 2};
+    d[7] = {"Engine", "rpm", static_cast<float>(s.rpm), 0.0f, std::ceil(rpmRated * 1.3f / 10.0f) * 10.0f,
+            rpmRated * static_cast<float>(cfg_.protection.overspeedPu), -1e30f, 0, 0, 0};
+    d[8] = {"Power factor", "", static_cast<float>(s.genPf), 0.0f, 1.0f, 1e30f, 0.7f, 0.8f, 1.0f, 2};
+
+    if (ImGui::BeginTable("dials", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadInnerX)) {
+        for (int i = 0; i < 9; ++i) {
+            ImGui::TableNextColumn();
+            const float w = ImGui::GetContentRegionAvail().x;
+            if (i == 2) {
+                // water gauge glass, centred in its cell and as tall as a dial
+                const float h = w - 10.0f - ImGui::GetTextLineHeight() * 0.5f;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w * 0.5f - 22.0f);
+                ui::GaugeGlass("Water", static_cast<float>(s.level), static_cast<float>(s.levelApparent),
+                               static_cast<float>(s.crownLevel), 44.0f, std::max(60.0f, h - 18.0f));
+            } else {
+                ui::DialGauge(d[i], w);
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    if (ImGui::BeginTable("lamps", 2, ImGuiTableFlags_SizingStretchSame)) {
+        auto lamp = [](const char* n, bool on, ImU32 c) { ImGui::TableNextColumn(); ui::Lamp(n, on, c); };
+        lamp("Breaker closed", s.breakerClosed, IM_COL32(60, 220, 80, 255));
+        lamp("Overspeed trip", s.overspeedTrip, IM_COL32(255, 60, 40, 255));
+        lamp("Tripped", s.tripReason > 1 && s.tripReason != 6, IM_COL32(255, 60, 40, 255));
+        lamp("Safety valve", s.safetyOpen, IM_COL32(255, 200, 60, 255));
+        lamp("Under-frequency", s.ufTimer > 0.0, IM_COL32(255, 160, 40, 255));
+        lamp("LOW WATER", s.lowWater, IM_COL32(255, 50, 40, 255));
+        lamp("Over-current", s.ocTimer > 0.0, IM_COL32(255, 160, 40, 255));
+        lamp("Black smoke", s.airExcess < 1.0 && s.burnRate > 0.01, IM_COL32(150, 150, 150, 255));
+        ImGui::EndTable();
+    }
+    ImGui::Text("%.0f kvar   field %.2f pu%s", s.genReactive / 1e3, s.genField, s.motorStarting ? "   motor starting..." : "");
 }
 
 void Ui::energyPanel() {

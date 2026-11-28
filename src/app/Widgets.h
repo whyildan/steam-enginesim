@@ -13,9 +13,18 @@ ImVec4 blackbody(double T);                                          // approx. 
 ImU32 withAlpha(ImU32 c, float a);
 ImU32 lerpColor(ImU32 a, ImU32 b, float t);
 
-// Round dial gauge. value/max/redline in display units.
-void DialGauge(const char* label, const char* unit, float value, float maxValue, float redline,
-               float radius, int majorTicks = 8);
+// Round dial gauge with an automatically chosen "nice" scale.
+struct DialSpec {
+    const char* label = "";
+    const char* unit = "";
+    float value = 0;
+    float minV = 0, maxV = 1;
+    float redAbove = 1e30f;   // red arc from here up to max
+    float redBelow = -1e30f;  // red arc from min up to here
+    float greenLo = 0, greenHi = 0;
+    int decimals = 1;
+};
+void DialGauge(const DialSpec& d, float width);
 
 // Vertical gauge glass. level/crown/top in fraction of boiler diameter.
 void GaugeGlass(const char* label, float level, float apparent, float crown, float width, float height);

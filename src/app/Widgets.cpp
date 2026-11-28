@@ -1,6 +1,7 @@
 #include "app/Widgets.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -88,58 +89,80 @@ ImVec4 blackbody(double T) {
     return ImVec4(c(r) * static_cast<float>(dim), c(g) * static_cast<float>(dim * dim), c(b) * static_cast<float>(dim * dim), 1.0f);
 }
 
-void DialGauge(const char* label, const char* unit, float value, float maxValue, float redline,
-               float radius, int majorTicks) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 size(radius * 2.0f + 8.0f, radius * 2.0f + 22.0f);
-    const ImVec2 c(p0.x + size.x * 0.5f, p0.y + radius + 4.0f);
-    const float a0 = kPi * 0.75f, a1 = kPi * 2.25f;
-    auto angleOf = [&](float v) { return a0 + (a1 - a0) * std::clamp(v / maxValue, 0.0f, 1.05f); };
+namespace {
+// "Nice" tick step (1, 2, 2.5 or 5 x 10^n) for about `count` intervals.
+float niceStep(float range, int count) {
+    const float raw = range / static_cast<float>(std::max(1, count));
+    const float mag = std::pow(10.0f, std::floor(std::log10(raw)));
+    const float n = raw / mag;
+    const float f = n < 1.5f ? 1.0f : (n < 2.25f ? 2.0f : (n < 3.5f ? 2.5f : (n < 7.5f ? 5.0f : 10.0f)));
+    return f * mag;
+}
+} // namespace
 
-    dl->AddCircleFilled(c, radius + 3.0f, IM_COL32(150, 120, 60, 255), 48);      // brass bezel
-    dl->AddCircleFilled(c, radius, IM_COL32(238, 232, 214, 255), 48);            // dial face
-    // red arc above redline
-    if (redline > 0 && redline < maxValue) {
-        dl->PathArcTo(c, radius * 0.86f, angleOf(redline), a1, 24);
-        dl->PathStroke(IM_COL32(200, 30, 30, 255), 0, radius * 0.10f);
-    }
-    // ticks + numbers
-    const int minorPerMajor = 5;
-    for (int i = 0; i <= majorTicks * minorPerMajor; ++i) {
-        const float v = maxValue * static_cast<float>(i) / static_cast<float>(majorTicks * minorPerMajor);
+void DialGauge(const DialSpec& d, float width) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* font = ImGui::GetFont();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float lineH = ImGui::GetTextLineHeight();
+    const float radius = std::max(30.0f, width * 0.5f - 5.0f);
+    const ImVec2 size(width, radius * 2.0f + 10.0f + lineH);
+    const ImVec2 c(p0.x + width * 0.5f, p0.y + radius + 4.0f);
+    const float a0 = kPi * 0.75f, a1 = kPi * 2.25f;
+    const float span = std::max(1e-6f, d.maxV - d.minV);
+    auto angleOf = [&](float v) { return a0 + (a1 - a0) * std::clamp((v - d.minV) / span, -0.02f, 1.04f); };
+    auto polar = [&](float a, float r) { return ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r); };
+
+    dl->AddCircleFilled(c, radius + 3.0f, IM_COL32(150, 120, 60, 255), 48);   // brass bezel
+    dl->AddCircleFilled(c, radius, IM_COL32(238, 232, 214, 255), 48);         // dial face
+    auto band = [&](float from, float to, ImU32 col) {
+        from = std::max(from, d.minV);
+        to = std::min(to, d.maxV);
+        if (to <= from) return;
+        dl->PathArcTo(c, radius * 0.86f, angleOf(from), angleOf(to), 24);
+        dl->PathStroke(col, 0, radius * 0.10f);
+    };
+    if (d.greenHi > d.greenLo) band(d.greenLo, d.greenHi, IM_COL32(60, 160, 70, 255));
+    band(d.redAbove, d.maxV, IM_COL32(200, 30, 30, 255));
+    band(d.minV, d.redBelow, IM_COL32(200, 30, 30, 255));
+
+    // ticks + numbers on a "nice" scale
+    const float step = niceStep(span, radius < 60.0f ? 4 : 5);
+    const float minor = step / 5.0f;
+    const float fontSz = std::clamp(radius * 0.20f, 9.0f, ImGui::GetFontSize());
+    const bool intLabels = std::abs(step - std::round(step)) < 1e-3f;
+    const float first = std::ceil(d.minV / minor - 1e-3f) * minor;
+    for (float v = first; v <= d.maxV + minor * 0.01f; v += minor) {
+        const float q = v / step;   // majors sit on whole multiples of the step
+        const bool major = std::abs(q - std::round(q)) < 1e-3f;
         const float a = angleOf(v);
-        const bool major = i % minorPerMajor == 0;
-        const float r0 = radius * (major ? 0.74f : 0.82f), r1 = radius * 0.92f;
-        dl->AddLine(ImVec2(c.x + std::cos(a) * r0, c.y + std::sin(a) * r0),
-                    ImVec2(c.x + std::cos(a) * r1, c.y + std::sin(a) * r1),
-                    IM_COL32(30, 30, 30, 255), major ? 2.0f : 1.0f);
-        if (major && radius > 45.0f) {
+        dl->AddLine(polar(a, radius * (major ? 0.72f : 0.81f)), polar(a, radius * 0.92f), IM_COL32(30, 30, 30, 255),
+                    major ? 2.0f : 1.0f);
+        if (major) {
             char buf[16];
-            std::snprintf(buf, sizeof buf, "%g", std::round(v * 10.0f) / 10.0f);
-            const ImVec2 ts = ImGui::CalcTextSize(buf);
-            const float rt = radius * 0.58f;
-            dl->AddText(ImVec2(c.x + std::cos(a) * rt - ts.x * 0.5f, c.y + std::sin(a) * rt - ts.y * 0.5f),
-                        IM_COL32(40, 40, 40, 255), buf);
+            if (intLabels || std::abs(v - std::round(v)) < 1e-3f) std::snprintf(buf, sizeof buf, "%d", static_cast<int>(std::lround(v)));
+            else std::snprintf(buf, sizeof buf, "%.1f", v);
+            const ImVec2 ts = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, buf);
+            const ImVec2 pt = polar(a, radius * 0.56f);
+            dl->AddText(font, fontSz, ImVec2(pt.x - ts.x * 0.5f, pt.y - ts.y * 0.5f), IM_COL32(40, 40, 40, 255), buf);
         }
     }
-    // unit + value
+
+    // value readout in the free gap at the bottom of the dial
     char vb[32];
-    std::snprintf(vb, sizeof vb, "%.1f %s", value, unit);
-    const ImVec2 vs = ImGui::CalcTextSize(vb);
-    // value in the free gap at the bottom of the dial (below the 0 / max numbers)
-    const ImVec2 vb0(c.x - vs.x * 0.5f - 3, c.y + radius * 0.62f), vb1(c.x + vs.x * 0.5f + 3, c.y + radius * 0.62f + vs.y + 2);
+    std::snprintf(vb, sizeof vb, "%.*f %s", d.decimals, d.value, d.unit);
+    const ImVec2 vs = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, vb);
+    const ImVec2 vb0(c.x - vs.x * 0.5f - 3, c.y + radius * 0.60f), vb1(c.x + vs.x * 0.5f + 3, c.y + radius * 0.60f + vs.y + 2);
     dl->AddRectFilled(vb0, vb1, IM_COL32(25, 25, 25, 255), 2.0f);
-    dl->AddText(ImVec2(vb0.x + 3, vb0.y + 1), IM_COL32(255, 230, 160, 255), vb);
+    dl->AddText(font, fontSz, ImVec2(vb0.x + 3, vb0.y + 1), IM_COL32(255, 230, 160, 255), vb);
+
     // needle
-    const float a = angleOf(value);
-    const ImVec2 tip(c.x + std::cos(a) * radius * 0.88f, c.y + std::sin(a) * radius * 0.88f);
-    const ImVec2 tail(c.x - std::cos(a) * radius * 0.15f, c.y - std::sin(a) * radius * 0.15f);
-    dl->AddLine(tail, tip, IM_COL32(20, 20, 20, 255), 3.0f);
+    const float a = angleOf(d.value);
+    dl->AddLine(polar(a + kPi, radius * 0.15f), polar(a, radius * 0.88f), IM_COL32(20, 20, 20, 255), 3.0f);
     dl->AddCircleFilled(c, radius * 0.07f, IM_COL32(60, 50, 30, 255));
-    // label
-    const ImVec2 ls = ImGui::CalcTextSize(label);
-    dl->AddText(ImVec2(c.x - ls.x * 0.5f, p0.y + radius * 2.0f + 8.0f), ImGui::GetColorU32(ImGuiCol_Text), label);
+
+    const ImVec2 ls = ImGui::CalcTextSize(d.label);
+    dl->AddText(ImVec2(c.x - ls.x * 0.5f, p0.y + radius * 2.0f + 9.0f), ImGui::GetColorU32(ImGuiCol_Text), d.label);
     ImGui::Dummy(size);
 }
 
