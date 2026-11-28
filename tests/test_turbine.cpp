@@ -55,3 +55,102 @@ TEST_CASE("High-pressure saturation table matches IF97") {
     CHECK(s.hf == doctest::Approx(1408.1e3).epsilon(3e-3));
     CHECK(s.sg == doctest::Approx(5.6159e3).epsilon(3e-3));
 }
+
+#include "core/Constants.h"
+#include "physics/Bench.h"
+#include "physics/Engine.h"
+#include "physics/Turbine.h"
+
+namespace {
+steam::TurbineConfig smallTurbine() {
+    steam::TurbineConfig t;
+    t.designFlow = 0.8;
+    t.p1Design = 9.0e5;
+    t.T1Design = 500.0;
+    t.p2Design = 0.12e5;
+    t.valveArea = 0.01;
+    return t;
+}
+void settle(steam::Turbine& tb, double p0, double T0, double omega) {
+    for (int i = 0; i < 4000; ++i) tb.step(0.001, p0, T0, 1.0, false, 0.5, 0.12e5, omega, false);
+}
+} // namespace
+
+TEST_CASE("Turbine torque is twice the design torque at standstill") {
+    steam::Turbine tb(smallTurbine());
+    const double wd = tb.ratedOmega();
+    settle(tb, 10e5, 500.0, wd);
+    const double tRated = tb.torque(wd);
+    const double tStall = tb.torque(0.0);
+    MESSAGE("flow " << tb.flow() << " kg/s  dh_s " << tb.dhIsentropic() / 1e3 << " kJ/kg  P " << tRated * wd / 1e3 << " kW");
+    CHECK(tStall == doctest::Approx(2.0 * tRated).epsilon(0.01));
+    CHECK(tb.efficiency(wd) < tb.config().etaDesign);   // wet exhaust -> Baumann loss
+    CHECK(tb.efficiency(wd) > 0.7 * tb.config().etaDesign);
+}
+
+TEST_CASE("Stodola: flow is nearly proportional to inlet pressure when the exhaust is a vacuum") {
+    steam::Turbine a(smallTurbine()), b(smallTurbine());
+    settle(a, 6e5, 500.0, a.ratedOmega());
+    settle(b, 12e5, 500.0, b.ratedOmega());
+    MESSAGE("6 bar: " << a.flow() << " kg/s   12 bar: " << b.flow() << " kg/s");
+    CHECK(b.flow() / a.flow() == doctest::Approx(2.0).epsilon(0.05));
+    CHECK(a.p1() < 6e5);
+}
+
+TEST_CASE("Turbo-alternator runs up, carries load at 50 Hz and holds it on the governor") {
+    const steam::EngineConfig cfg = steam::Presets::turbineEarly();
+    steam::BenchOptions opt;
+    opt.demandKw = 0.5 * cfg.alternator.ratedKVA;
+    opt.seconds = 90.0;
+    opt.window = 20.0;
+    const steam::BenchResult r = steam::runBench(cfg, opt);
+    MESSAGE("turbine plant: rated " << cfg.alternator.ratedKVA << " kVA, design flow " << cfg.turbine.designFlow
+            << " kg/s; " << r.kWe << " kWe at " << r.freq << " Hz (min " << r.freqMin << "), steam " << r.steamRate
+            << " kg/kWh, coal " << r.coalRate << " kg/kWh, eff " << r.overallEff * 100 << " %");
+    CHECK_FALSE(r.tripped);
+    CHECK(r.freqMin > 48.5);
+    CHECK(r.freq < 51.5);
+    CHECK(r.kWe == doctest::Approx(opt.demandKw).epsilon(0.1));
+}
+
+TEST_CASE("Turbine overspeed trip on load rejection without the governor") {
+    using namespace steam;
+    Engine e(Presets::turbineEarly());
+    ControlState c;
+    c.regulator = 0.5f;
+    c.governor = true;
+    c.autoFire = c.autoFeed = true;
+    c.damper = 1.0f;
+    c.coolingWater = 1.0f;
+    c.demandKw = static_cast<float>(0.6 * e.config().alternator.ratedKVA);
+    const double dt = 1.0 / 48000.0;
+    for (int i = 0; i < static_cast<int>(40.0 / dt); ++i) {
+        if (i * dt > 25.0) c.breakerClose = 1 + static_cast<int>(i * dt - 25.0);
+        e.step(dt, c);
+    }
+    CHECK(e.electrical().closed());
+    c.governor = false;
+    c.regulator = 1.0f;
+    c.breakerOpen = 1;
+    for (int i = 0; i < static_cast<int>(10.0 / dt); ++i) e.step(dt, c);
+    Snapshot s;
+    e.fillSnapshot(s);
+    MESSAGE("rpm after rejection " << s.rpm);
+    CHECK(s.overspeedTrip);
+    CHECK(s.rpm < 3000.0 * 1.25);
+}
+
+TEST_CASE("debug turbine runup" * doctest::skip()) {
+    using namespace steam;
+    Engine e(Presets::turbineEarly());
+    ControlState c;
+    c.regulator = 1.0f; c.governor = true; c.autoFire = c.autoFeed = true; c.damper = 1.0f; c.coolingWater = 1.0f;
+    const double dt = 1.0 / 48000.0;
+    for (int k = 0; k < 20; ++k) {
+        for (int i = 0; i < 48000; ++i) e.step(dt, c);
+        Snapshot s; e.fillSnapshot(s);
+        MESSAGE("t " << s.time << " rpm " << s.rpm << " flow " << s.turbFlow << " p0 " << s.pBoiler/1e5 << " p1 " << s.turbP1/1e5
+                << " p2 " << s.turbP2/1e5 << " dhs " << s.turbDhs/1e3 << " valve " << s.governorThrottle << " ind " << s.indicatedPower/1e3
+                << " fric " << s.frictionPower/1e3 << " gen " << s.genPower/1e3 << " os " << s.overspeedTrip << " trip " << s.tripReason << " bt " << s.bearingTrip << " ratedRpm " << s.ratedRpm);
+    }
+}

@@ -53,6 +53,7 @@ private:
     void drawBoilerLocomotive(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
     void drawBoilerScotch(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
     void drawBoilerWaterTube(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
+    void drawTurbine(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt, float valveX);
     void drawBoilerOnceThrough(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt);
     void drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
     void drawTitleBlock(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg);
@@ -76,7 +77,8 @@ private:
     float feedInX_ = 0, feedInY_ = 0;      // feed check valve on the boiler
     float mainX_ = 6.5f;                   // where the boiler's steam pipe joins the main
     ImU32 mainCol_ = 0;
-    float blastX_ = -1, blastY_ = 0;       // locomotive blast pipe (exhaust inlet), < 0: none
+    float blastX_ = -1, blastY_ = 0;
+    float turbExX_ = 17.2f, turbExY_ = 0.5f, turbShaftEnd_ = 18.2f;   // turbine exhaust hood, shaft end       // locomotive blast pipe (exhaust inlet), < 0: none
     // callout anchors (scene metres)
     struct Callout { int n; float ax, ay, bx, by; };
     std::vector<Callout> callouts_;

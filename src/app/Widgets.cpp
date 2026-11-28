@@ -1,5 +1,8 @@
 #include "app/Widgets.h"
 
+#include "physics/IF97.h"
+#include "physics/SteamTables.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -260,6 +263,105 @@ void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, 
             const ImVec2 b(o.x + tr[i].v / vMax * w, o.y - tr[i].p / pMax * h);
             dl->AddLine(a, b, colors[t], 1.6f);
         }
+    }
+    dl->PopClipRect();
+    ImGui::Dummy(size);
+    ImGui::PopID();
+}
+
+void MollierDiagram(const char* id, const MollierState& st, ImVec2 size) {
+    ImGui::PushID(id);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(18, 22, 28, 255));
+    const float ml = 40, mb = 18, mt = 6, mr = 8;
+    const ImVec2 o(p0.x + ml, p1.y - mb);
+    const float w = size.x - ml - mr, h = size.y - mb - mt;
+    const double sMin = 4.5e3, sMax = 9.0e3, hMin = 1.8e6, hMax = 3.7e6;
+    auto P = [&](double s, double hh) {
+        return ImVec2(o.x + static_cast<float>((s - sMin) / (sMax - sMin)) * w,
+                      o.y - static_cast<float>((hh - hMin) / (hMax - hMin)) * h);
+    };
+    // grid
+    for (int hk = 2000; hk <= 3600; hk += 400) {
+        const ImVec2 a = P(sMin, hk * 1e3), b = P(sMax, hk * 1e3);
+        dl->AddLine(a, b, IM_COL32(255, 255, 255, 18));
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%d", hk);
+        dl->AddText(ImVec2(p0.x + 3, a.y - 7), IM_COL32(200, 200, 200, 150), buf);
+    }
+    for (int sk = 5; sk <= 9; ++sk) {
+        const ImVec2 a = P(sk * 1e3, hMin), b = P(sk * 1e3, hMax);
+        dl->AddLine(a, b, IM_COL32(255, 255, 255, 18));
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%d", sk);
+        dl->AddText(ImVec2(a.x - 3, o.y + 2), IM_COL32(200, 200, 200, 150), buf);
+    }
+    dl->AddText(ImVec2(p0.x + 2, p0.y + 1), IM_COL32(200, 200, 200, 160), "h kJ/kg");
+    dl->AddText(ImVec2(o.x + w - 80, o.y - 16), IM_COL32(200, 200, 200, 160), "s kJ/kg K");
+    dl->PushClipRect(ImVec2(o.x, p0.y), ImVec2(p1.x, o.y), true);
+    // saturation dome (cached)
+    static std::vector<ImVec2> liq, vap;   // (s, h) in kJ units
+    if (liq.empty()) {
+        for (int i = 0; i <= 120; ++i) {
+            const double p = std::exp(std::log(1.0e3) + (std::log(16.5e6) - std::log(1.0e3)) * i / 120.0);
+            const IF97::State f = IF97::satLiquid(p), g = IF97::satVapour(p);
+            liq.push_back(ImVec2(static_cast<float>(f.s), static_cast<float>(f.h)));
+            vap.push_back(ImVec2(static_cast<float>(g.s), static_cast<float>(g.h)));
+        }
+        liq.push_back(ImVec2(4412.0f, 2087.5f * 1e3f));   // critical point
+    }
+    auto poly = [&](const std::vector<ImVec2>& pts, ImU32 c, float th) {
+        for (size_t i = 1; i < pts.size(); ++i) dl->AddLine(P(pts[i - 1].x, pts[i - 1].y), P(pts[i].x, pts[i].y), c, th);
+    };
+    poly(liq, IM_COL32(120, 170, 255, 200), 1.5f);
+    poly(vap, IM_COL32(120, 170, 255, 200), 1.5f);
+    dl->AddLine(P(liq.back().x, liq.back().y), P(vap.back().x, vap.back().y), IM_COL32(120, 170, 255, 200), 1.5f);
+    // isobars through the inlet and the exhaust
+    auto isobar = [&](double p, ImU32 c, const char* label, bool labelLow) {
+        if (!(p > 1e3)) return;
+        std::vector<ImVec2> pts;
+        double tLo;
+        if (p < 16.5e6) {
+            const IF97::State f = IF97::satLiquid(p), g = IF97::satVapour(p);
+            pts.push_back(ImVec2(static_cast<float>(f.s), static_cast<float>(f.h)));
+            pts.push_back(ImVec2(static_cast<float>(g.s), static_cast<float>(g.h)));
+            tLo = g.T + 0.5;
+        } else {
+            tLo = IF97::b23T(p) + 1.0;
+        }
+        for (double T = tLo; T <= 1000.0; T += 15.0) {
+            const IF97::State s = IF97::region2(p, T);
+            pts.push_back(ImVec2(static_cast<float>(s.s), static_cast<float>(s.h)));
+        }
+        poly(pts, c, 1.0f);
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%s %.2f bar", label, p / 1e5);
+        // label where the isobar enters the plot (high-pressure line: top; vacuum line: bottom)
+        ImVec2 e = P(pts.back().x, pts.back().y);
+        for (const auto& q : pts) {
+            const ImVec2 sp = P(q.x, q.y);
+            if (labelLow ? (sp.y < o.y - 4 && sp.x > o.x) : (sp.y < p0.y + 18)) { e = sp; break; }
+        }
+        const ImVec2 at = labelLow ? ImVec2(std::min(e.x + 4, p1.x - 95.0f), std::min(e.y - 14, o.y - 30))
+                                   : ImVec2(std::min(e.x + 6, p1.x - 95.0f), p0.y + 16);
+        dl->AddText(at, c, buf);
+    };
+    isobar(st.p0, IM_COL32(255, 170, 120, 170), "p0", false);
+    isobar(st.p2, IM_COL32(150, 220, 255, 170), "p2", true);
+    // expansion: throttle, isentropic (dashed), actual
+    if (st.h0 > 0) {
+        const ImVec2 a = P(st.s0, st.h0), b = P(st.s1, st.h0), cs = P(st.s1, st.h2s), d = P(st.s2, st.h2);
+        dl->AddLine(a, b, IM_COL32(255, 220, 120, 255), 2.0f);
+        for (float t = 0; t < 1.0f; t += 0.1f) {
+            const float t2 = std::min(1.0f, t + 0.05f);
+            dl->AddLine(ImVec2(b.x + (cs.x - b.x) * t, b.y + (cs.y - b.y) * t), ImVec2(b.x + (cs.x - b.x) * t2, b.y + (cs.y - b.y) * t2),
+                        IM_COL32(255, 255, 255, 120), 1.2f);
+        }
+        dl->AddLine(b, d, IM_COL32(255, 120, 90, 255), 2.5f);
+        dl->AddCircleFilled(a, 3.5f, IM_COL32(255, 220, 120, 255));
+        dl->AddCircleFilled(d, 3.5f, IM_COL32(255, 120, 90, 255));
     }
     dl->PopClipRect();
     ImGui::Dummy(size);

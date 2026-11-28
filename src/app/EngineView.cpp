@@ -470,8 +470,9 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
     const float rNear = compound ? 0.40f : 0.32f;
     // flywheel drawn to the inertia fitted (J ~ m r^2, rim mass ~ r^3 -> r ~ J^(1/5))
     const float fwR = std::clamp(2.6f * std::pow(static_cast<float>(cfg.mech.flywheelInertia / 8.0e4), 0.2f), 0.9f, 2.8f);
-    float lastCylEnd = cylA1;
+    float lastCylEnd = s.isTurbine ? turbExX_ : cylA1;
 
+    if (!s.isTurbine) {
     // engine bed (masonry) and the alternator plinth
     const float bedX1 = compound ? cylA1 + 0.5f + (cylA1 - cylA0) + 0.3f : cylA1 + 0.5f;
     section(dl, xf, crankX - 0.6f, groundY, bedX1, 0.95f, kConcrete, thin, 7.0f);
@@ -556,19 +557,24 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         }
     }
 
+    } else {
+        drawTurbine(dl, xf, s, cfg, mainY, flowAmt, valveX);
+    }
+
     // ===== exhaust: through the roof, or down to the condenser ===============
     const ImU32 exCol = fluid(s.pExhaust, 2.5e5);
     const float exX = lastCylEnd + 0.4f;
-    const float cylMid = (cylA0 + cylA1) * 0.5f;
+    const float cylMid = s.isTurbine ? turbExX_ : (cylA0 + cylA1) * 0.5f;
+    const float exY0 = s.isTurbine ? turbExY_ : crankY - rNear - 0.07f;
     if (!s.condensing && blastX_ > 0.0f) {
         // locomotive-type boiler: the exhaust goes up the blast pipe and out of its chimney
-        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.25f}, {blastX_, 0.25f}, {blastX_, blastY_}};
+        const ImVec2 e[] = {{cylMid, exY0}, {cylMid, 0.25f}, {blastX_, 0.25f}, {blastX_, blastY_}};
         pipe(dl, xf, e, 4, exCol, 0.16f, flowAmt, flowAnim_, thin);
         exhaustX_ = smokeX_;
         exhaustTop_ = smokeTop_;
         callouts_.push_back({8, (cylMid + blastX_) * 0.5f, 0.25f, 10.6f, -1.6f});
     } else if (!s.condensing) {
-        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.5f}, {exX, 0.5f}, {exX, apex + 0.6f}};
+        const ImVec2 e[] = {{cylMid, exY0}, {cylMid, 0.5f}, {exX, 0.5f}, {exX, apex + 0.6f}};
         pipe(dl, xf, e, 4, exCol, 0.16f, flowAmt, flowAnim_, thin);
         exhaustX_ = exX;
         exhaustTop_ = apex + 0.6f;
@@ -577,8 +583,8 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         exhaustX_ = exX;
         exhaustTop_ = -100.0f;
         const float cx0 = 16.9f, cx1 = 20.4f, cy0 = -2.6f, cy1 = -0.9f;
-        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.5f}, {(cx0 + cx1) * 0.5f, 0.5f}, {(cx0 + cx1) * 0.5f, cy1}};
-        pipe(dl, xf, e, 4, exCol, 0.18f, flowAmt, flowAnim_, thin);
+        const ImVec2 e[] = {{cylMid, exY0}, {cylMid, 0.5f}, {(cx0 + cx1) * 0.5f, 0.5f}, {(cx0 + cx1) * 0.5f, cy1}};
+        pipe(dl, xf, e, 4, exCol, s.isTurbine ? 0.4f : 0.18f, flowAmt, flowAnim_, thin);
         // condenser shell, tube nest, water boxes
         box(dl, xf, cx0, cy0, cx1, cy1, fluid(s.pCondenser, 2.5e5), lw, kInk, xf.L(0.25f));
         for (int i = 0; i < 6; ++i) {
@@ -594,7 +600,7 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
         const ImVec2 cout[] = {{cx1 + 0.25f, cy1 - 0.4f}, {20.95f, cy1 - 0.4f}, {20.95f, -0.2f}};
         pipe(dl, xf, cout, 3, lerpColor(kWater, IM_COL32(214, 132, 82, 255), warm), 0.1f, cw, flowAnim_, thin);
         // air pump, driven off the crank
-        const float pumpY = -1.75f + 0.25f * std::sin(static_cast<float>(s.crank));
+        const float pumpY = -1.75f + 0.25f * std::sin(s.isTurbine ? time_ * 2.5f : static_cast<float>(s.crank));
         box(dl, xf, 16.5f, -2.6f, 16.8f, -0.9f, kMetal, lw);
         section(dl, xf, 16.52f, pumpY - 0.08f, 16.78f, pumpY + 0.08f, kMetal, thin, 3.0f);
         // condensate back to the feed pump, along the floor of the pit and under the boiler
@@ -605,7 +611,13 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
 
     // ===== alternator (belt driven or direct-coupled) and switchboard ===========
     const float pulX = 22.2f, pulY = 1.55f, pulR = 0.42f;
-    if (cfg.directCoupled()) {
+    if (s.isTurbine) {
+        // solid coupling: turbine shaft straight into the alternator
+        dl->AddLine(xf.P(turbShaftEnd_, pulY), xf.P(22.45f, pulY), kInk, xf.L(0.14f) + 2.0f);
+        dl->AddLine(xf.P(turbShaftEnd_, pulY), xf.P(22.45f, pulY), kMetal, xf.L(0.14f));
+        box(dl, xf, 20.1f, pulY - 0.22f, 20.25f, pulY + 0.22f, kMetal, thin);   // flexible coupling
+        box(dl, xf, 20.25f, pulY - 0.22f, 20.4f, pulY + 0.22f, kMetal, thin);
+    } else if (cfg.directCoupled()) {
         // alternator on the crankshaft: drawn displaced along a chain-dotted
         // centre line (drawing convention for "same shaft, shown elsewhere")
         const ImVec2 a0 = xf.P(pulX - 3.2f, pulY), a1 = xf.P(pulX - pulR - 0.1f, pulY);
@@ -1217,6 +1229,96 @@ void EngineView::drawBoilerOnceThrough(ImDrawList* dl, const Xf& xf, const Snaps
     drawBoilerWaterTube(dl, xf, s, cfg, mainY, flowAmt);   // replaced by the tower boiler drawing
 }
 
+void EngineView::drawTurbine(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg, float mainY, float flowAmt, float valveX) {
+    (void)cfg;
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
+    const double pMax = s.safetySetAbs * 1.05;
+    const float sh = 1.55f;                       // shaft centre (same as the alternator)
+    const float x0 = 13.2f, x1 = 17.6f;           // HP inlet end, LP exhaust end
+    const float r0 = 0.42f, r1 = 1.0f;            // casing radius at the ends
+    auto rad = [&](float x) { return r0 + (r1 - r0) * (x - x0) / (x1 - x0); };
+    turbExX_ = x1 - 0.35f; turbExY_ = sh - r1;
+    turbShaftEnd_ = x1 + 0.6f;
+    drainFrontX_ = drainRearX_ = x0; drainY_ = -100.0f;
+
+    // foundation block over the pit, bearing pedestals
+    section(dl, xf, 12.0f, -1.35f, 16.4f, sh - r1 - 0.05f, kConcrete, thin, 7.0f);
+    for (float x : {x0 - 0.45f, x1 + 0.35f}) {
+        box(dl, xf, x - 0.22f, sh - r1 - 0.05f, x + 0.22f, sh - 0.05f, kMetal, thin);
+        box(dl, xf, x - 0.17f, sh - 0.12f, x + 0.17f, sh + 0.16f, kMetal, thin, kInk, xf.L(0.03f));
+    }
+    // shaft
+    dl->AddLine(xf.P(x0 - 0.75f, sh), xf.P(turbShaftEnd_, sh), kInk, xf.L(0.12f) + 2.0f);
+    dl->AddLine(xf.P(x0 - 0.75f, sh), xf.P(turbShaftEnd_, sh), kMetal, xf.L(0.12f));
+
+    // steam path inside the casing: slices tinted from the inlet to the exhaust pressure
+    const int nSl = 24;
+    for (int i = 0; i < nSl; ++i) {
+        const float xa = x0 + (x1 - x0) * i / nSl, xb = x0 + (x1 - x0) * (i + 1) / nSl;
+        const double t = (i + 0.5) / nSl;
+        const double p = s.turbP1 * std::pow(std::max(1e-3, s.turbP2 / std::max(1.0, s.turbP1)), t);   // ~ geometric drop
+        const ImU32 c = fluid(p, pMax, 0.9f);
+        const ImVec2 q[4] = {xf.P(xa, sh + rad(xa)), xf.P(xb, sh + rad(xb)), xf.P(xb, sh - rad(xb)), xf.P(xa, sh - rad(xa))};
+        dl->AddConvexPolyFilled(q, 4, c);
+    }
+    // rotor drum, stepped
+    for (int k = 0; k < 3; ++k) {
+        const float a = x0 + 0.15f + k * (x1 - x0 - 0.3f) / 3.0f, b = x0 + 0.15f + (k + 1) * (x1 - x0 - 0.3f) / 3.0f;
+        box(dl, xf, a, sh - 0.22f - 0.05f * k, b, sh + 0.22f + 0.05f * k, kMetal, thin);
+    }
+    // blade rows: fixed (on the casing) and moving (on the drum), longer towards the exhaust
+    const int rows = 14;
+    const float spin = static_cast<float>(s.genAngle);
+    for (int i = 0; i < rows; ++i) {
+        const float x = x0 + 0.3f + (x1 - x0 - 0.6f) * i / (rows - 1);
+        const int k = std::min(2, static_cast<int>((x - x0 - 0.15f) / ((x1 - x0 - 0.3f) / 3.0f)));
+        const float rr = 0.22f + 0.05f * k, rc = rad(x) - 0.04f;
+        const bool moving = (i % 2) == 1;
+        for (int side = -1; side <= 1; side += 2) {
+            const float ya = sh + side * (moving ? rr : rc), yb = sh + side * (moving ? rc - 0.05f : rr + 0.05f);
+            dl->AddLine(xf.P(x, ya), xf.P(x, yb), moving ? IM_COL32(110, 110, 120, 255) : kInk, std::max(1.5f, xf.L(0.05f)));
+            if (moving) {   // shimmer of the passing blades
+                const float ph = std::fmod(spin * 7.0f + i * 0.9f, 1.0f);
+                const float ym = ya + (yb - ya) * ph;
+                dl->AddCircleFilled(xf.P(x, ym), std::max(1.2f, xf.L(0.03f)), IM_COL32(230, 230, 240, 200), 6);
+            }
+        }
+    }
+    // casing (sectioned walls), inlet belt and exhaust hood
+    const ImVec2 top[2] = {xf.P(x0, sh + r0), xf.P(x1, sh + r1)};
+    const ImVec2 bot[2] = {xf.P(x0, sh - r0), xf.P(x1, sh - r1)};
+    dl->AddLine(top[0], top[1], kInk, xf.L(0.1f) + 2.0f);
+    dl->AddLine(bot[0], bot[1], kInk, xf.L(0.1f) + 2.0f);
+    dl->AddLine(top[0], top[1], kMetal, xf.L(0.1f));
+    dl->AddLine(bot[0], bot[1], kMetal, xf.L(0.1f));
+    section(dl, xf, x0 - 0.15f, sh - r0 - 0.05f, x0, sh + r0 + 0.05f, kMetal, thin, 3.0f);
+    section(dl, xf, x0 + 0.05f, sh + r0, x0 + 0.55f, sh + r0 + 0.3f, kMetal, thin, 3.0f);   // inlet belt
+    box(dl, xf, x1 - 0.8f, sh - r1 - 0.02f, x1 + 0.1f, sh + r1 + 0.05f, 0, lw);
+    box(dl, xf, x1 - 0.8f, turbExY_ - 0.05f, x1 + 0.1f, sh - r1 + 0.15f, fluid(s.turbP2, 2.5e5), thin);   // exhaust hood
+
+    // steam main through the governor valve into the inlet belt
+    {
+        const ImVec2 m[] = {{valveX, mainY}, {x0 + 0.3f, mainY}, {x0 + 0.3f, sh + r0 + 0.3f}};
+        pipe(dl, xf, m, 3, fluid(s.turbP1, pMax), 0.13f, flowAmt, flowAnim_, thin);
+        valveSymbol(dl, xf, valveX, mainY, 0.2f, false, s.overspeedTrip ? IM_COL32(220, 70, 50, 255) : kBrass, lw);
+        // oil-relay governor: servo cylinder above the valve, piston showing the valve lift
+        const float g = static_cast<float>(std::clamp(s.governorThrottle, 0.0, 1.0));
+        box(dl, xf, valveX - 0.18f, mainY + 0.35f, valveX + 0.18f, mainY + 1.05f, kMetal, thin);
+        section(dl, xf, valveX - 0.16f, mainY + 0.42f + 0.5f * g, valveX + 0.16f, mainY + 0.52f + 0.5f * g, kBrass, thin, 3.0f);
+        dl->AddLine(xf.P(valveX, mainY + 0.35f), xf.P(valveX, mainY + 0.05f), kInk, 1.4f);
+        // speed signal from the shaft (governor drive)
+        for (float t = 0; t < 1.0f; t += 0.08f) {
+            const float t2 = std::min(1.0f, t + 0.04f);
+            const ImVec2 a = xf.P(x0 - 0.45f, sh + 0.2f), b = xf.P(valveX + 0.18f, mainY + 0.7f);
+            dl->AddLine(ImVec2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), ImVec2(a.x + (b.x - a.x) * t2, a.y + (b.y - a.y) * t2), kInkSoft, 1.0f);
+        }
+        callouts_.push_back({4, valveX - 0.15f, mainY - 0.1f, 11.55f, 3.9f});
+    }
+    callouts_.push_back({5, x0 + 0.9f, sh + rad(x0 + 0.9f), x0 + 0.9f, 3.6f});
+    callouts_.push_back({6, x1 - 1.3f, sh + 0.45f, x1 - 1.0f, 3.6f});
+    callouts_.push_back({7, x0 - 0.6f, sh, 12.2f, -0.75f});
+}
+
 // ---------------------------------------------------------------------------
 void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg) {
     // key / legend box in the upper-left corner of the sheet
@@ -1237,13 +1339,17 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     add(" 2  Furnace             %.0f C, %.0f kg/h coal", s.gasTemp - 273.15, s.burnRate * 3600.0);
     if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
     add(" 4  Stop valve/governor %.0f %% open", s.effectiveRegulator * 100.0);
-    if (s.layout == Layout::TandemCompound) {
+    if (s.isTurbine) {
+        add(" 5  Steam turbine       %.1f -> %.2f bar", s.turbP1 / 1e5, s.turbP2 / 1e5);
+        add(" 6  Blading             eta %.0f %%, x %.2f", s.turbEta * 100.0, s.turbX2);
+    } else if (s.layout == Layout::TandemCompound) {
         add(" 5  LP cylinder         cut-off %.0f %%", s.cutoffLP * 100.0);
         add(" 6  HP cylinder         cut-off %.0f %%", s.cutoff * 100.0);
     } else {
         add(" 5  %s  cut-off %.0f %%", s.layout == Layout::Twin ? "Twin cylinders  " : "Cylinder        ", s.cutoff * 100.0);
     }
-    add(" 7  Flywheel            %.1f rpm, piston %.1f m/s", s.rpm, s.pistonSpeed);
+    if (s.isTurbine) add(" 7  Rotor               %.0f rpm", s.rpm);
+    else add(" 7  Flywheel            %.1f rpm, piston %.1f m/s", s.rpm, s.pistonSpeed);
     if (s.condensing) add(" 8  Condenser           %.2f bar abs", s.pCondenser / 1e5);
     else add(" 8  Exhaust to air      %.2f bar abs", s.pExhaust / 1e5);
     if (cfg.feedHeater.enabled) add(" 9  Feed heater         feed %.0f C", s.feedTemp - 273.15);
@@ -1272,7 +1378,8 @@ void EngineView::drawTitleBlock(ImDrawList* dl, const Xf& xf, const Snapshot& s,
     dl->AddLine(ImVec2(lo.x, lo.y + 2 * h), ImVec2(hi.x, lo.y + 2 * h), kInk, 1.0f);
     text(dl, ImVec2(lo.x + 6, lo.y + (h - fs) * 0.5f), "POWER HOUSE - SECTION", kInk, fs);
     char buf[96];
-    const char* shortLayout = cfg.layout == Layout::TandemCompound ? "Tandem compound"
+    const char* shortLayout = cfg.primeMover == PrimeMover::Turbine ? "Steam turbine"
+                              : cfg.layout == Layout::TandemCompound ? "Tandem compound"
                               : (cfg.layout == Layout::Twin ? "Twin cylinder" : "Single cylinder");
     std::snprintf(buf, sizeof buf, "%s, %.0f rpm%s", shortLayout, cfg.ratedEngineRpm(),
                   cfg.directCoupled() ? ", direct" : ", belt");

@@ -1,6 +1,9 @@
 #include "physics/EngineConfig.h"
 
 #include "core/Constants.h"
+#include "physics/IF97.h"
+#include "physics/Orifice.h"
+#include "physics/SteamTables.h"
 
 #include <algorithm>
 #include <cmath>
@@ -123,12 +126,49 @@ void applyBoilerType(EngineConfig& c, BoilerType t) {
     c.boilerType = t;
 }
 
+void fitTurbine(EngineConfig& c, double etaDesign) {
+    c.primeMover = PrimeMover::Turbine;
+    c.condenser.enabled = true;
+    setEngineRpm(c, 3000.0, true);              // 2-pole alternator on the turbine shaft
+    TurbineConfig& t = c.turbine;
+    t.etaDesign = etaDesign;
+    t.ratedRpm = 3000.0;
+    const double p0 = c.boiler.safetySetGauge + kPatm - 0.4e5;   // automatic fireman target
+    double lo, hi;
+    boilerEfficiencyRange(c.boilerType, lo, hi);
+    const double steamMax = c.firebox.maxFiringRate * c.firebox.lhv * 0.5 * (lo + hi) / 2.6e6;
+    t.designFlow = 0.85 * steamMax;
+    const double sh = c.firebox.superheater.enabled ? 60.0 + 90.0 * std::min(1.5, c.firebox.superheater.size) : 1.0;
+    const double T0 = SteamTables::tSat(std::min(p0, 16.5e6)) + sh;
+    t.p1Design = 0.93 * p0;
+    t.T1Design = T0;
+    t.p2Design = 0.12e5;
+    // valve: passes the design flow with a 7 % drop when fully open
+    const IF97::State in = IF97::props(p0, T0);
+    const double rho0 = 1.0 / in.v;
+    const double unit = Orifice::massFlow(1.0, 0.9, {p0, rho0}, {t.p1Design, rho0 * 0.93}, 1.3);
+    t.valveArea = t.designFlow / std::max(unit, 1e-9);
+    // design power -> alternator rating, rotor inertia (H ~ 4 s with the alternator)
+    const IF97::Expansion e = IF97::isentropic(t.p2Design, IF97::props(t.p1Design, T0).s);
+    const double pKw = t.designFlow * etaDesign * (in.h - e.h) / 1000.0;
+    c.alternator.ratedKVA = std::clamp(std::round(1.2 * pKw / 5.0) * 5.0, 50.0, 1.0e6);
+    c.load.maxDemandKw = c.alternator.ratedKVA;
+    const double S = c.alternator.ratedKVA * 1e3;
+    const double w = 3000.0 * kTwoPi / 60.0;
+    c.alternator.rotorInertia = 2.0 * 1.5 * S / (w * w);   // alternator H ~ 1.5 s
+    c.mech.flywheelInertia = 2.0 * 2.5 * S / (w * w);      // turbine rotor H ~ 2.5 s
+    c.mech.frictionTorque = 0.002 * S / w;                 // bearings + windage ~ 1 %
+    c.mech.viscous = 0.008 * S / (w * w);
+    c.protection.overspeedPu = 1.10;
+    c.lubrication = Lubrication::Forced;
+}
+
 double EngineConfig::ratedEngineRpm() const {
     return 60.0 * alternator.ratedFreq / alternator.polePairs / alternator.beltRatio;
 }
 
 void setEngineRpm(EngineConfig& c, double rpm, bool direct) {
-    rpm = std::clamp(rpm, 20.0, 1000.0);
+    rpm = std::clamp(rpm, 20.0, 3600.0);
     AlternatorConfig& a = c.alternator;
     if (direct) {
         a.polePairs = std::clamp(static_cast<int>(std::lround(60.0 * a.ratedFreq / rpm)), 1, 60);
@@ -342,6 +382,35 @@ bool boilerTypeFromName(const std::string& n, BoilerType& t) {
     return true;
 }
 
+EngineConfig Presets::turbineEarly() {
+    // Parsons condensing turbo-alternator of about 1900 on the Lancashire boilers
+    // (moderate superheat; small, early blading -> eta ~ 0.6)
+    EngineConfig c = base();
+    c.boiler.safetySetGauge = 10.0e5;
+    c.boiler.initialPressure = 10.6e5;
+    c.firebox.superheater.enabled = true;
+    c.firebox.superheater.size = 1.0;
+    fitTurbine(c, 0.60);
+    c.name = "Turbine: Lancashire boilers + early Parsons turbine";
+    c.key = "turbine";
+    return c;
+}
+
+EngineConfig Presets::turbineWaterTube() {
+    EngineConfig c = base();
+    c.boiler.safetySetGauge = 40.0e5;
+    c.boiler.initialPressure = 39.0e5;
+    c.primeMover = PrimeMover::Turbine;         // no piston-engine pressure cap
+    c.firebox.superheater.enabled = true;
+    c.firebox.superheater.size = 1.5;
+    applyBoilerType(c, BoilerType::WaterTube);
+    c.feedHeater.enabled = true;
+    fitTurbine(c, 0.80);
+    c.name = "Turbine: water-tube boiler 40 bar + multi-stage turbine";
+    c.key = "turbinewt";
+    return c;
+}
+
 EngineConfig Presets::byName(const std::string& full) {
     // "preset:boiler" swaps the boiler type of a preset (same firing capacity)
     const auto colon = full.find(':');
@@ -361,11 +430,13 @@ EngineConfig Presets::byName(const std::string& full) {
     if (name == "improved") return improved();
     if (name == "best") return best();
     if (name == "highspeed" || name == "high-speed") return highSpeed();
+    if (name == "turbine") return turbineEarly();
+    if (name == "turbinewt") return turbineWaterTube();
     return basic();
 }
 
 const std::vector<std::string>& Presets::names() {
-    static const std::vector<std::string> n{"basic", "improved", "best", "highspeed"};
+    static const std::vector<std::string> n{"basic", "improved", "best", "highspeed", "turbine", "turbinewt"};
     return n;
 }
 

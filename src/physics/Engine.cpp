@@ -1,5 +1,6 @@
 #include "physics/Engine.h"
 
+#include "physics/IF97.h"
 #include "physics/Orifice.h"
 
 #include <algorithm>
@@ -14,9 +15,10 @@ constexpr double kHfgFeed = 2.25e6;
 }
 
 Engine::Engine(const EngineConfig& cfg)
-    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(governedMech(cfg)),
+    : cfg_(cfg), firebox_(cfg.firebox), boiler_(cfg.boiler), cond_(cfg.condenser), mech_(governedMech(cfg)), turb_(cfg.turbine),
       alt_(cfg.alternator), elec_(cfg.load, cfg.protection, cfg.alternator.ratedKVA) {
-    const auto phases = cfg_.cylinderPhases();
+    turbine_ = cfg_.primeMover == PrimeMover::Turbine;
+    const auto phases = turbine_ ? std::vector<double>{} : cfg_.cylinderPhases();
     for (size_t i = 0; i < phases.size() && i < static_cast<size_t>(kMaxCylinders); ++i) {
         const bool lp = cfg_.layout == Layout::TandemCompound && i == 1;
         cyl_.emplace_back(lp ? cfg_.lp : cfg_.hp, phases[i]);
@@ -37,6 +39,7 @@ void Engine::reset() {
     firebox_.reset();
     boiler_.reset();
     mech_.reset();
+    turb_.reset();
     alt_.reset();
     elec_.reset();
     cond_.reset();
@@ -85,72 +88,94 @@ void Engine::step(double dt, const ControlState& c) {
         overspeedTrip_ = true;
     }
 
-    // --- stop valve x governor --------------------------------------------------
-    regEff_ = clampd(c.regulator, 0.0, 1.0);
-    if (c.governor) regEff_ *= mech_.governorThrottle();
-    if (overspeedTrip_ || bearingTrip_) regEff_ = 0.0;
-    const double regArea = cfg_.regulatorArea * std::pow(regEff_, 1.5);
-    regFlow_ = Orifice::massFlow(regArea, 0.80, boilerEnd, {chest_.p(), chest_.rho()}, kZeuner);
-    // superheated steam enters the chest above saturation temperature
-    const double hReg = regFlow_ >= 0 ? GasVolume::cp * (bp.T + firebox_.superheatDelta()) : chest_.h();
+    double mOut = 0.0, jetV = 0.0, mD = 0.0;
+    if (!turbine_) {
+        // --- stop valve x governor --------------------------------------------------
+        regEff_ = clampd(c.regulator, 0.0, 1.0);
+        if (c.governor) regEff_ *= mech_.governorThrottle();
+        if (overspeedTrip_ || bearingTrip_) regEff_ = 0.0;
+        const double regArea = cfg_.regulatorArea * std::pow(regEff_, 1.5);
+        regFlow_ = Orifice::massFlow(regArea, 0.80, boilerEnd, {chest_.p(), chest_.rho()}, kZeuner);
+        // superheated steam enters the chest above saturation temperature
+        const double hReg = regFlow_ >= 0 ? GasVolume::cp * (bp.T + firebox_.superheatDelta()) : chest_.h();
 
-    whistleFlow_ = std::max(0.0, Orifice::massFlow(cfg_.whistleArea * clampd(c.whistle, 0.0, 1.0), 0.75,
-                                                   boilerEnd, atm, kZeuner));
+        whistleFlow_ = std::max(0.0, Orifice::massFlow(cfg_.whistleArea * clampd(c.whistle, 0.0, 1.0), 0.75,
+                                                       boilerEnd, atm, kZeuner));
 
-    // --- cylinders ------------------------------------------------------------------
-    double torque = 0, mD = 0;
-    double mCh = 0, eCh = 0;           // out of the chest
-    double mRecIn = 0, eRecIn = 0;     // into the receiver (HP exhaust)
-    double mRecOut = 0, eRecOut = 0;   // out of the receiver (LP admission)
-    double mEx = 0, eEx = 0;           // into the exhaust
-    const double drainOpen = c.drainCocks ? 1.0 : 0.0;
-    const double crank = mech_.crankAngle(), w = mech_.omega();
-    for (size_t i = 0; i < cyl_.size(); ++i) {
-        const bool isLp = compound && i == 1;
-        const CylinderConfig& cc = cyl_[i].config();
-        timing_[i] = Cylinder::timing(cc.valve, isLp ? c.cutoffLP : c.cutoff, cc.stroke, cc.rodLength);
-        double mDi = 0;
-        if (!compound) {
-            torque += cyl_[i].step(dt, crank, w, timing_[i], chest_, exhaust_, drainOpen, mCh, eCh, mEx, eEx, mDi);
-        } else if (!isLp) {
-            torque += cyl_[i].step(dt, crank, w, timing_[i], chest_, receiver_, drainOpen, mCh, eCh, mRecIn, eRecIn, mDi);
-        } else {
-            torque += cyl_[i].step(dt, crank, w, timing_[i], receiver_, exhaust_, drainOpen, mRecOut, eRecOut, mEx, eEx, mDi);
+        // --- cylinders ------------------------------------------------------------------
+        double torque = 0;
+        mD = 0;
+        double mCh = 0, eCh = 0;           // out of the chest
+        double mRecIn = 0, eRecIn = 0;     // into the receiver (HP exhaust)
+        double mRecOut = 0, eRecOut = 0;   // out of the receiver (LP admission)
+        double mEx = 0, eEx = 0;           // into the exhaust
+        const double drainOpen = c.drainCocks ? 1.0 : 0.0;
+        const double crank = mech_.crankAngle(), w = mech_.omega();
+        for (size_t i = 0; i < cyl_.size(); ++i) {
+            const bool isLp = compound && i == 1;
+            const CylinderConfig& cc = cyl_[i].config();
+            timing_[i] = Cylinder::timing(cc.valve, isLp ? c.cutoffLP : c.cutoff, cc.stroke, cc.rodLength);
+            double mDi = 0;
+            if (!compound) {
+                torque += cyl_[i].step(dt, crank, w, timing_[i], chest_, exhaust_, drainOpen, mCh, eCh, mEx, eEx, mDi);
+            } else if (!isLp) {
+                torque += cyl_[i].step(dt, crank, w, timing_[i], chest_, receiver_, drainOpen, mCh, eCh, mRecIn, eRecIn, mDi);
+            } else {
+                torque += cyl_[i].step(dt, crank, w, timing_[i], receiver_, exhaust_, drainOpen, mRecOut, eRecOut, mEx, eEx, mDi);
+            }
+            frame_.drainFlow[i] = mDi;
+            mD += mDi;
         }
-        frame_.drainFlow[i] = mDi;
-        mD += mDi;
-    }
-    torque_ = torque;
-    drainFlow_ = mD;
+        torque_ = torque;
+        drainFlow_ = mD;
 
-    auto integrate = [dt](GasVolume& g, double dm, double dE) {
-        g.m = std::max(g.m + dm * dt, 1e-6);
-        g.U = std::max(g.U + dE * dt, g.m * GasVolume::cv * 250.0);
-    };
-    integrate(chest_, regFlow_ - mCh, regFlow_ * hReg - eCh - 40.0 * (chest_.T() - kTamb));
-    if (compound) integrate(receiver_, mRecIn - mRecOut, eRecIn - eRecOut - 30.0 * (receiver_.T() - kTamb));
+        auto integrate = [dt](GasVolume& g, double dm, double dE) {
+            g.m = std::max(g.m + dm * dt, 1e-6);
+            g.U = std::max(g.U + dE * dt, g.m * GasVolume::cv * 250.0);
+        };
+        integrate(chest_, regFlow_ - mCh, regFlow_ * hReg - eCh - 40.0 * (chest_.T() - kTamb));
+        if (compound) integrate(receiver_, mRecIn - mRecOut, eRecIn - eRecOut - 30.0 * (receiver_.T() - kTamb));
 
-    // --- exhaust: to atmosphere, or into the condenser ------------------------------------
-    double mOut, hOut, jetV;
-    if (cfg_.condenser.enabled) {
-        mOut = Orifice::massFlow(cfg_.condenser.pipeArea, 0.9, {exhaust_.p(), exhaust_.rho()},
-                                 {cond_.pressure(), cond_.density()}, GasVolume::k);
-        hOut = mOut >= 0 ? exhaust_.h() : cond_.enthalpy();
-        cond_.step(dt, mOut, mOut * hOut, c.coolingWater);
-        jetV = Orifice::jetVelocity(mOut, cfg_.condenser.pipeArea, exhaust_.rho(), exhaust_.p(), cond_.pressure(), GasVolume::k);
+        // --- exhaust: to atmosphere, or into the condenser ------------------------------------
+        double hOut;
+        if (cfg_.condenser.enabled) {
+            mOut = Orifice::massFlow(cfg_.condenser.pipeArea, 0.9, {exhaust_.p(), exhaust_.rho()},
+                                     {cond_.pressure(), cond_.density()}, GasVolume::k);
+            hOut = mOut >= 0 ? exhaust_.h() : cond_.enthalpy();
+            cond_.step(dt, mOut, mOut * hOut, c.coolingWater);
+            jetV = Orifice::jetVelocity(mOut, cfg_.condenser.pipeArea, exhaust_.rho(), exhaust_.p(), cond_.pressure(), GasVolume::k);
+        } else {
+            mOut = Orifice::massFlow(cfg_.exhaustPipeArea, 0.92, {exhaust_.p(), exhaust_.rho()}, atm, GasVolume::k);
+            hOut = mOut >= 0 ? exhaust_.h() : GasVolume::cp * kTamb;
+            jetV = Orifice::jetVelocity(mOut, cfg_.exhaustPipeArea, exhaust_.rho(), exhaust_.p(), kPatm, GasVolume::k);
+        }
+        // feedwater heater condenses some exhaust steam to warm the feed
+        double mFwh = 0;
+        if (cfg_.feedHeater.enabled && feed_ > 0 && feedTemp_ > 0) {
+            const double tCold = cfg_.condenser.enabled ? cond_.hotwellTemp() : cfg_.boiler.feedTemperature;
+            const double q = feed_ * kCpWater * std::max(0.0, feedTemp_ - tCold);
+            mFwh = std::min(q / kHfgFeed, 0.5 * exhaust_.m / dt);
+        }
+        integrate(exhaust_, mEx - mOut - mFwh, eEx - mOut * hOut - mFwh * exhaust_.h() - 60.0 * (exhaust_.T() - kTamb));
     } else {
-        mOut = Orifice::massFlow(cfg_.exhaustPipeArea, 0.92, {exhaust_.p(), exhaust_.rho()}, atm, GasVolume::k);
-        hOut = mOut >= 0 ? exhaust_.h() : GasVolume::cp * kTamb;
-        jetV = Orifice::jetVelocity(mOut, cfg_.exhaustPipeArea, exhaust_.rho(), exhaust_.p(), kPatm, GasVolume::k);
+        // --- steam turbine: flow and torque from the slow-rate turbine model -------------
+        regEff_ = turb_.opening();
+        regFlow_ = turb_.flow();
+        whistleFlow_ = std::max(0.0, Orifice::massFlow(cfg_.whistleArea * clampd(c.whistle, 0.0, 1.0), 0.75,
+                                                       boilerEnd, atm, kZeuner));
+        torque_ = turb_.torque(mech_.omega());
+        drainFlow_ = 0.0;
+        mOut = regFlow_;
+        const double hOut = turb_.h2(mech_.omega());
+        if (cfg_.condenser.enabled) {
+            cond_.step(dt, mOut, mOut * hOut, c.coolingWater);
+            jetV = 0.0;
+            exhaust_.setState(cond_.pressure(), 320.0, cfg_.exhaustVolume);
+        } else {
+            jetV = 250.0 * std::min(1.0, mOut / std::max(0.05, cfg_.turbine.designFlow));
+            exhaust_.setState(kPatm * 1.02, 380.0, cfg_.exhaustVolume);
+        }
     }
-    // feedwater heater condenses some exhaust steam to warm the feed
-    double mFwh = 0;
-    if (cfg_.feedHeater.enabled && feed_ > 0 && feedTemp_ > 0) {
-        const double tCold = cfg_.condenser.enabled ? cond_.hotwellTemp() : cfg_.boiler.feedTemperature;
-        const double q = feed_ * kCpWater * std::max(0.0, feedTemp_ - tCold);
-        mFwh = std::min(q / kHfgFeed, 0.5 * exhaust_.m / dt);
-    }
-    integrate(exhaust_, mEx - mOut - mFwh, eEx - mOut * hOut - mFwh * exhaust_.h() - 60.0 * (exhaust_.T() - kTamb));
 
     // --- mechanics --------------------------------------------------------------------------
     mech_.step(dt, {torque_, alt_.engineTorque(), c.governorSet});
@@ -222,6 +247,11 @@ void Engine::step(double dt, const ControlState& c) {
         f.valvePos[i] = cyl_[i].lastValvePos();
     }
     f.governorPhi = mech_.governorAngle();
+    f.isTurbine = turbine_;
+    f.turbFlow = turbine_ ? turb_.flow() : 0.0;
+    f.turbValve = turbine_ ? turb_.opening() : 0.0;
+    f.turbP0 = bp.p;
+    f.turbP1 = turbine_ ? turb_.p1() : 0.0;
     f.bearingDistress = std::max(0.0, speedRatio_ - 0.9) + std::max(0.0, (bearingT_ - kTamb - 60.0) / 60.0);
     f.genFreq = alt_.frequency();
     f.genSpeedPu = alt_.speedPu();
@@ -237,7 +267,12 @@ void Engine::slowStep(double dt, const ControlState& c) {
     // running gear: bearing temperature from the duty relative to what the
     // lubrication can carry (mean piston speed and rpm, whichever is worse).
     // Equilibrium rise ~ 50 K x r^3: warm at the limit, smoking at ~1.3x.
-    {
+    if (turbine_) {
+        const double p2 = cfg_.condenser.enabled ? cond_.pressure() : kPatm * 1.02;
+        turb_.step(dt, boiler_.pressure(), boiler_.temperature() + firebox_.superheatDelta(), c.regulator,
+                   c.governor, c.governorSet, p2, mech_.omega(), overspeedTrip_);
+        speedRatio_ = 0.0;
+    } else {
         const double rpm = std::abs(mech_.omega()) * 60.0 / kTwoPi;
         const double vp = 2.0 * cfg_.hp.stroke * rpm / 60.0;
         speedRatio_ = std::max(vp / cfg_.pistonSpeedLimit(), rpm / cfg_.rpmLimit());
@@ -370,8 +405,35 @@ void Engine::fillSnapshot(Snapshot& s) const {
     s.omega = mech_.omega();
     s.rpm = mech_.omega() * 60.0 / kTwoPi;
     s.governorPhi = mech_.governorAngle();
-    s.governorThrottle = mech_.governorThrottle();
-    s.governorMidRpm = mech_.governorMidSpeed(lastControls_.governorSet) * 60.0 / kTwoPi;
+    s.governorThrottle = turbine_ ? turb_.valve() : mech_.governorThrottle();
+    s.governorMidRpm = (turbine_ ? turb_.midSpeed(lastControls_.governorSet) : mech_.governorMidSpeed(lastControls_.governorSet))
+                     * 60.0 / kTwoPi;
+    s.isTurbine = turbine_;
+    if (turbine_) {
+        s.pChest = turb_.p1();
+        s.tChest = turb_.T1();
+        const double w = mech_.omega();
+        s.turbFlow = turb_.flow();
+        s.turbP1 = turb_.p1();
+        s.turbT1 = turb_.T1();
+        s.turbP2 = turb_.p2();
+        s.turbEta = turb_.efficiency(w);
+        s.turbDhs = turb_.dhIsentropic();
+        s.turbX2 = turb_.exitQuality();
+        s.turbH0 = turb_.h0();
+        s.turbS0 = turb_.s0();
+        s.turbS1 = turb_.s1();
+        s.turbH2s = turb_.h2s();
+        s.turbH2 = turb_.h2(w);
+        // entropy of the actual exhaust state
+        const SatProps e = SteamTables::sat(std::max(SteamTables::kPmin, s.turbP2));
+        if (s.turbH2 <= e.hg) {
+            const double x = clampd((s.turbH2 - e.hf) / (e.hg - e.hf), 0.0, 1.0);
+            s.turbS2 = e.sf + x * (e.sg - e.sf);
+        } else {
+            s.turbS2 = IF97::props(s.turbP2, IF97::T_ph(s.turbP2, s.turbH2)).s;
+        }
+    }
     s.overspeedTrip = overspeedTrip_;
     s.pistonSpeed = 2.0 * cfg_.hp.stroke * s.rpm / 60.0;
     s.pistonSpeedLimit = cfg_.pistonSpeedLimit();

@@ -8,6 +8,7 @@
 #include "physics/ElectricalSystem.h"
 #include "physics/Firebox.h"
 #include "physics/Mechanics.h"
+#include "physics/Turbine.h"
 
 #include <string>
 #include <vector>
@@ -75,6 +76,7 @@ struct EngineConfig {
     double injectorFlow     = 0.9;    // kg/s feed pump at full valve
     double injectorSteamRatio = 0.07; // sound/visual only
 
+    TurbineConfig turbine;            // used when primeMover == Turbine
     CondenserConfig condenser;
     FeedHeaterConfig feedHeater;
     MechanicsConfig mech;
@@ -104,6 +106,12 @@ struct EngineConfig {
 // clamps the safety valve to the new limit.
 void applyBoilerType(EngineConfig& c, BoilerType t);
 bool boilerTypeFromName(const std::string& name, BoilerType& t);   // lancashire, loco, scotch, watertube, oncethrough
+// Makes the prime mover a condensing steam turbine sized for the boiler: design
+// flow from the firing capacity, design inlet from the safety-valve setting and
+// superheat, valve area, a direct-coupled 2-pole alternator at 3000 rpm, small
+// rotor inertia and bearing losses, 110 % overspeed trip.
+// etaDesign: ~0.6 for an early Parsons machine (c.1900), ~0.86 for a modern one.
+void fitTurbine(EngineConfig& c, double etaDesign);
 // Coal one boiler of the type can fire [kg/s] (sets the "boilers in battery").
 double unitFiringRate(BoilerType t);
 // Typical efficiency range at design load from the literature (display).
@@ -132,6 +140,8 @@ namespace Presets {
     EngineConfig improved();   // twin cylinders + feedwater heater
     EngineConfig best();       // tandem compound + superheater + condenser + feedwater heater
     EngineConfig highSpeed();  // enclosed high-speed compound, forced lubrication, 500 rpm direct-coupled
+    EngineConfig turbineEarly();   // Lancashire boilers + early Parsons condensing turbine (c.1900)
+    EngineConfig turbineWaterTube(); // water-tube boiler 40 bar / ~400 C + multi-stage turbine
     EngineConfig byName(const std::string& name);   // "preset" or "preset:boiler"
     const std::vector<std::string>& names();
 }

@@ -39,6 +39,12 @@ struct PvPoint { float v, p; };
 void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, const ImU32* colors,
                float vMax, float pMax, ImVec2 size);
 
+// Mollier (h-s) chart with the saturation dome, the inlet and exhaust isobars and the
+// live expansion line of a steam turbine: throttle (constant h), isentropic drop
+// (dashed) and the actual expansion.
+struct MollierState { double p0, p1, p2, h0, s0, s1, h2s, h2, s2; };
+void MollierDiagram(const char* id, const MollierState& st, ImVec2 size);
+
 // Magnitude spectrum of the given samples (power of two length), log-frequency axis.
 void Spectrum(const char* id, const std::vector<float>& samples, float sampleRate, ImVec2 size);
 

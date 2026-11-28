@@ -24,6 +24,8 @@ void SoundModel::init(const EngineConfig& cfg, float sampleRate) {
     const AcousticConfig& ac = cfg.acoustic;
     mix_.distance = static_cast<float>(ac.listenerDistance);
 
+    turbEnv_.setTime(0.3f, fs_);
+
     // --- exhaust path -----------------------------------------------------------
     monoLp_.setLowpass(900.0f, fs_);
     monoHp_.setLowpass(18.0f, fs_);
@@ -336,6 +338,33 @@ float SoundModel::fire(const EngineFrame& f) {
     return roar * std::sqrt(hr / 3.0e6f) * 0.25f * flicker * mix_.fire;
 }
 
+float SoundModel::turbine(const EngineFrame& f) {
+    if (!f.isTurbine) return 0.0f;
+    const float rps = static_cast<float>(std::max(0.0, f.omega)) / kTwoPiF;
+    const float flow = turbEnv_.lp(static_cast<float>(f.turbFlow / std::max(0.05, cfg_.turbine.designFlow)));
+    const float tip = std::min(1.3f, rps / 50.0f);
+    float out = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        const float fb = static_cast<float>(cfg_.turbine.blades[i]) * rps;
+        if (fb < 20.0f || fb > 0.45f * fs_) continue;
+        bladePhase_[i] += fb * invFs_;
+        if (bladePhase_[i] > 1.0f) bladePhase_[i] -= 1.0f;
+        bladePhase2_[i] += 2.0f * fb * invFs_;
+        if (bladePhase2_[i] > 1.0f) bladePhase2_[i] -= 1.0f;
+        const float a = (0.010f + 0.035f * flow) * tip * tip * (1.0f - 0.25f * i);
+        out += a * (std::sin(kTwoPiF * bladePhase_[i]) + 0.3f * std::sin(kTwoPiF * bladePhase2_[i]));
+    }
+    // broadband steam roar through the blading, centred near the first blade-passing tone
+    turbRoar_.set(std::clamp(static_cast<float>(cfg_.turbine.blades[0]) * rps * 0.6f, 300.0f, 6000.0f), 0.7f, fs_);
+    out += turbRoar_.process(noise2_.white()) * 0.06f * std::sqrt(std::max(0.0f, flow)) * (0.3f + 0.7f * tip);
+    // throttled governor valve: hiss grows as the valve throttles (pressure ratio falls)
+    const float pr = f.turbP0 > 1.0 ? static_cast<float>(f.turbP1 / f.turbP0) : 1.0f;
+    const float jet = std::sqrt(std::max(0.0f, 1.0f - pr));
+    valveHiss_.set(5000.0f, 0.9f, fs_);
+    out += valveHiss_.process(noise_.white()) * 0.08f * jet * std::sqrt(std::max(0.0f, flow));
+    return out * mix_.mechanical;
+}
+
 void SoundModel::process(const EngineFrame& f, float& outL, float& outR) {
     if (ctrlCounter_ == 0) updateListener();
 
@@ -343,7 +372,7 @@ void SoundModel::process(const EngineFrame& f, float& outL, float& outR) {
     const float w = whistle(f);
     float leakL, leakR;
     leaks(f, leakL, leakR);
-    const float m = mechanical(f) + generator(f);
+    const float m = mechanical(f) + generator(f) + turbine(f);
     const float fi = fire(f);
 
     float L = c * 0.52f + w * 0.58f + m * 0.5f + fi * 0.5f + leakL;

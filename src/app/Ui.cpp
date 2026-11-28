@@ -31,8 +31,9 @@ void helpMarker(const char* text) {
 }
 
 const char* kPresetNames[] = {"Basic: single cylinder", "Improved: twin + superheater + feed heater",
-                              "Best: compound + superheater + condenser", "High-speed: 500 rpm enclosed compound"};
-constexpr int kPresetCount = 4;
+                              "Best: compound + superheater + condenser", "High-speed: 500 rpm enclosed compound",
+                              "Turbine: Lancashire + early Parsons", "Turbine: water-tube 40 bar"};
+constexpr int kPresetCount = 6;
 } // namespace
 
 Ui::Ui(Simulator& sim, AudioDevice& audio, const EngineConfig& cfg, bool demo)
@@ -220,20 +221,29 @@ void Ui::controlsPanel() {
     // ---- engine ----
     ImGui::SeparatorText("Engine");
     ch |= ImGui::SliderFloat("Stop valve", &ctl_.regulator, 0.0f, 1.0f, "%.2f");
-    ch |= ImGui::SliderFloat(compound ? "HP cut-off" : "Cut-off", &ctl_.cutoff, 0.05f, 1.0f, "%.2f");
-    helpMarker("Valve travel: sets the cut-off. Early cut-off = more expansion = less steam per kWh but less maximum power.");
-    if (compound) ch |= ImGui::SliderFloat("LP cut-off", &ctl_.cutoffLP, 0.05f, 1.0f, "%.2f");
-    ImGui::Text("  cut-off %.0f %%%s", snap_.cutoff * 100.0, compound ? "" : "");
-    if (compound) { ImGui::SameLine(); ImGui::Text(" / LP %.0f %%", snap_.cutoffLP * 100.0); }
+    const bool turbine = cfg_.primeMover == PrimeMover::Turbine;
+    if (!turbine) {
+        ch |= ImGui::SliderFloat(compound ? "HP cut-off" : "Cut-off", &ctl_.cutoff, 0.05f, 1.0f, "%.2f");
+        helpMarker("Valve travel: sets the cut-off. Early cut-off = more expansion = less steam per kWh but less maximum power.");
+        if (compound) ch |= ImGui::SliderFloat("LP cut-off", &ctl_.cutoffLP, 0.05f, 1.0f, "%.2f");
+        ImGui::Text("  cut-off %.0f %%%s", snap_.cutoff * 100.0, compound ? "" : "");
+        if (compound) { ImGui::SameLine(); ImGui::Text(" / LP %.0f %%", snap_.cutoffLP * 100.0); }
+    } else {
+        ImGui::Text("  governor valve %.0f %%  %.2f kg/s  %.1f -> %.2f bar", snap_.governorThrottle * 100.0, snap_.turbFlow,
+                    snap_.turbP1 / 1e5, snap_.turbP2 / 1e5);
+        ImGui::Text("  efficiency %.0f %%  exhaust dryness %.2f", snap_.turbEta * 100.0, snap_.turbX2);
+    }
     ch |= ImGui::Checkbox("Governor (G)", &ctl_.governor);
-    ImGui::SameLine();
-    ch |= ImGui::Checkbox("Drain cocks (C)", &ctl_.drainCocks);
+    if (!turbine) {
+        ImGui::SameLine();
+        ch |= ImGui::Checkbox("Drain cocks (C)", &ctl_.drainCocks);
+    }
     ch |= ImGui::SliderFloat("Speed trim [ ]", &ctl_.governorSet, 0.0f, 1.0f, "%.2f");
     helpMarker("Governor speed setting. The governor has droop: speed falls as load rises, so trim it to bring "
                "the frequency back to 50 Hz.");
     ImGui::Text("  governor mid-band %.1f rpm = %.1f Hz", snap_.governorMidRpm,
                 snap_.governorMidRpm / 60.0 * cfg_.alternator.beltRatio * cfg_.alternator.polePairs);
-    {
+    if (!turbine) {
         const bool over = snap_.speedRatio > 1.0;
         ImGui::TextColored(over ? ImVec4(1, 0.45f, 0.3f, 1) : ImVec4(0.7f, 0.7f, 0.7f, 1),
                            "  piston %.1f m/s (limit %.1f)  bearings %.0f C", snap_.pistonSpeed,
@@ -284,10 +294,38 @@ void Ui::setupPanel() {
         ImGui::SetNextItemWidth(130);
         ImGui::InputDouble(l, &v, step, step * 10, fmt);
     };
-    int layout = static_cast<int>(c.layout);
-    const char* layouts[] = {"Single cylinder", "Twin (2 x simple)", "Tandem compound"};
+    int pm = c.primeMover == PrimeMover::Turbine ? 1 : 0;
+    const char* pms[] = {"Piston engine", "Steam turbine (condensing)"};
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::Combo("##layout", &layout, layouts, 3)) c.layout = static_cast<Layout>(layout);
+    if (ImGui::Combo("##primemover", &pm, pms, 2)) {
+        if (pm == 1) {
+            c.primeMover = PrimeMover::Turbine;
+            c.condenser.enabled = true;
+            if (c.turbine.etaDesign <= 0.0) c.turbine.etaDesign = 0.8;
+        } else {
+            EngineConfig p = Presets::basic();
+            const double firing = c.firebox.maxFiringRate;
+            applyBoilerType(p, c.boilerType);
+            p.firebox.maxFiringRate = firing;
+            refCfg_ = Presets::basic();
+            c = p;
+        }
+    }
+    const bool turbine = c.primeMover == PrimeMover::Turbine;
+    if (!turbine) {
+        int layout = static_cast<int>(c.layout);
+        const char* layouts[] = {"Single cylinder", "Twin (2 x simple)", "Tandem compound"};
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##layout", &layout, layouts, 3)) c.layout = static_cast<Layout>(layout);
+    } else {
+        int cls = c.turbine.etaDesign < 0.7 ? 0 : (c.turbine.etaDesign < 0.84 ? 1 : 2);
+        const char* clss[] = {"Early Parsons, c.1900 (eta 0.60)", "Multi-stage, 1920s (eta 0.80)", "Modern (eta 0.86)"};
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##turbclass", &cls, clss, 3)) c.turbine.etaDesign = cls == 0 ? 0.60 : (cls == 1 ? 0.80 : 0.86);
+        helpMarker("A turbine runs at 3000 rpm with a 2-pole alternator on its shaft and must exhaust into a condenser. "
+                   "Flow follows Stodola's ellipse law; efficiency is set by the blading and falls with wet exhaust "
+                   "(Baumann rule).");
+    }
 
     ImGui::SeparatorText("Boiler");
     {
@@ -328,6 +366,7 @@ void Ui::setupPanel() {
     ImGui::Checkbox("Feedwater heater", &c.feedHeater.enabled);
     if (c.feedHeater.enabled) { ImGui::SameLine(); ImGui::SetNextItemWidth(120); float e = static_cast<float>(c.feedHeater.effectiveness); if (ImGui::SliderFloat("eff.", &e, 0.2f, 0.95f)) c.feedHeater.effectiveness = e; }
 
+    if (!turbine) {
     ImGui::SeparatorText("Engine speed & drive");
     {
         bool direct = c.directCoupled();
@@ -359,6 +398,7 @@ void Ui::setupPanel() {
         ImGui::SetNextItemWidth(-1);
         if (ImGui::Combo("##lub", &lub, lubs, 2)) c.lubrication = static_cast<Lubrication>(lub);
     }
+    }
 
     ImGui::SeparatorText("Boiler & engine");
     double setBar = c.boiler.safetySetGauge / 1e5;
@@ -369,6 +409,7 @@ void Ui::setupPanel() {
     double fire = c.firebox.maxFiringRate * 3600.0;
     inD("Max firing (kg/h coal)", fire, 20, "%.0f");
     c.firebox.maxFiringRate = std::clamp(fire, 50.0, 5000.0) / 3600.0;
+    if (!turbine) {
     double bore = c.hp.bore * 1000, stroke = c.hp.stroke * 1000;
     inD(c.layout == Layout::TandemCompound ? "HP bore (mm)" : "Bore (mm)", bore, 5, "%.0f");
     inD("Stroke (mm)", stroke, 10, "%.0f");
@@ -387,6 +428,7 @@ void Ui::setupPanel() {
     c.mech.flywheelInertia = std::clamp(fw, 0.2, 500.0) * 1000.0;
     helpMarker("Left at the preset's value, the flywheel is re-sized to keep the same stored energy per kW "
                "(a faster engine needs a much lighter wheel).");
+    }
 
     ImGui::SeparatorText("Alternator");
     ImGui::Checkbox("Size to the plant", &autoAlternator_);
@@ -397,8 +439,23 @@ void Ui::setupPanel() {
     }
 
     // preview of the design that "Apply" will build
-    const EngineConfig sc = scaleHardware(refCfg_, c, autoAlternator_);
+    EngineConfig sc = scaleHardware(refCfg_, c, autoAlternator_);
     ImGui::SeparatorText("Resulting design");
+    if (turbine) {
+        const double kva = c.alternator.ratedKVA;
+        fitTurbine(sc, c.turbine.etaDesign);
+        if (!autoAlternator_) { sc.alternator.ratedKVA = kva; sc.load.maxDemandKw = kva; }
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%d x %s boiler%s, %.0f bar", sc.boilerCount, boilerTypeName(sc.boilerType),
+                           sc.boilerCount > 1 ? "s in battery" : "", sc.boiler.safetySetGauge / 1e5);
+        ImGui::TextWrapped("Turbine: %.2f kg/s design flow, %.1f bar / %.0f C in, %.2f bar out, valve %.0f mm",
+                           sc.turbine.designFlow, sc.turbine.p1Design / 1e5, sc.turbine.T1Design - 273.15,
+                           sc.turbine.p2Design / 1e5, std::sqrt(sc.turbine.valveArea * 4.0 / kPi) * 1000.0);
+        ImGui::TextWrapped("3000 rpm, 2-pole alternator %.0f kVA", sc.alternator.ratedKVA);
+        ImGui::PopStyleColor();
+        if (ImGui::Button("Apply (restarts the plant)", ImVec2(-1, 0))) applyConfig(sc);
+        return;
+    }
     const double vp = sc.ratedPistonSpeed(), rpmR = sc.ratedEngineRpm();
     const bool fast = vp > sc.pistonSpeedLimit() || rpmR > sc.rpmLimit();
     ImGui::PushStyleColor(ImGuiCol_Text, fast ? ImVec4(1, 0.45f, 0.3f, 1) : ImVec4(0.6f, 0.9f, 0.6f, 1));
@@ -502,7 +559,7 @@ void Ui::energyPanel() {
     const Stage st[] = {
         {"Coal heat", s.fuelPower, IM_COL32(120, 90, 70, 255)},
         {"Into boiler (incl. storage)", s.steamPower, IM_COL32(200, 120, 60, 255)},
-        {"Indicated (cylinders)", s.indicatedPower, IM_COL32(220, 190, 70, 255)},
+        {s.isTurbine ? "Turbine (blading)" : "Indicated (cylinders)", s.indicatedPower, IM_COL32(220, 190, 70, 255)},
         {"Shaft", s.shaftPower, IM_COL32(170, 200, 90, 255)},
         {"Electric", s.genPower, IM_COL32(90, 200, 255, 255)},
     };
@@ -577,6 +634,14 @@ void Ui::plotsPanel() {
                            IM_COL32(255, 210, 90, 255), IM_COL32(140, 230, 140, 255)};
     const bool compound = snap_.layout == Layout::TandemCompound;
     ImGui::BeginGroup();
+    if (snap_.isTurbine) {
+        const Snapshot& s = snap_;
+        ImGui::Text("Mollier chart: %.1f -> %.2f bar, eta %.0f %%, exit x %.2f", s.turbP1 / 1e5, s.turbP2 / 1e5,
+                    s.turbEta * 100.0, s.turbX2);
+        ui::MollierDiagram("hs", {s.pBoiler, s.turbP1, s.turbP2, s.turbH0, s.turbS0, s.turbS1, s.turbH2s, s.turbH2, s.turbS2},
+                           ImVec2(pvW, h - ImGui::GetTextLineHeightWithSpacing() * 2));
+        ImGui::TextDisabled("throttle  - - isentropic  -- actual expansion (Baumann wetness loss)");
+    } else {
     ImGui::TextUnformatted("Indicator diagram (p-V, last revolution)");
     ui::PvDiagram("pv", traces, nEnds, cols, vMax * 1.05f, static_cast<float>(snap_.safetySetAbs * 1.1),
                   ImVec2(pvW, h - ImGui::GetTextLineHeightWithSpacing() * 2));
@@ -584,6 +649,7 @@ void Ui::plotsPanel() {
         if (e) ImGui::SameLine();
         const char* nm = compound ? (e / 2 == 0 ? "HP" : "LP") : (e / 2 == 0 ? "cyl1" : "cyl2");
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(cols[e]), "%s %s", nm, e % 2 ? "crank" : "head");
+    }
     }
     ImGui::EndGroup();
     ImGui::SameLine();

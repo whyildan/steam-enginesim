@@ -18,6 +18,11 @@
 //  Alternator:        2f magnetostriction hum + harmonics scaled with load
 //                     current (pitch follows frequency), fan noise, motor-start
 //                     growl, breaker clunk.
+//  Turbine:           blade-passing tones Z * rps (and 2nd harmonic) for three
+//                     blade rows, level ~ steam flow and tip speed, over a
+//                     broadband steam roar and the hiss of the throttled
+//                     governor valve (turbomachinery tonal noise at integer
+//                     multiples of the blade-passing frequency).
 //  Fire:              combustion roar scaled with heat release.
 //  Listener:          distance attenuation, air absorption, ground reflection,
 //                     reverb, limiter.
@@ -56,6 +61,7 @@ private:
     float mechanical(const EngineFrame& f);
     float generator(const EngineFrame& f);
     float fire(const EngineFrame& f);
+    float turbine(const EngineFrame& f);
     void updateListener();
 
     EngineConfig cfg_;
@@ -114,6 +120,11 @@ private:
     dsp::Biquad fanBand_, motorBand_;
     dsp::OnePole flywheelLp_;
     float knockExc_ = 0, valveExc_ = 0, excDecay_ = 0.97f;
+
+    // turbine
+    float bladePhase_[3] = {0, 0, 0}, bladePhase2_[3] = {0, 0, 0};
+    dsp::OnePole turbEnv_;
+    dsp::Svf turbRoar_, valveHiss_;
 
     // fire
     dsp::Biquad fireLp_, fireBand_;

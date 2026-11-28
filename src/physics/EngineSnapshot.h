@@ -12,6 +12,8 @@ constexpr int kMaxCylinders = 2;
 // Per physics step - everything the sound model listens to.
 struct EngineFrame {
     double bearingDistress = 0; // 0 = healthy; >0 knocking bearings (louder rod knock)
+    bool   isTurbine = false;
+    double turbFlow = 0, turbValve = 0, turbP0 = 0, turbP1 = 0;
     double exhaustFlow = 0;     // kg/s leaving to atmosphere (or into the condenser)
     double exhaustJetVel = 0;   // m/s
     bool   condensing = false;
@@ -75,6 +77,10 @@ struct Snapshot {
     double speedRatio = 0;        // duty / limit (1 = at the limit)
     double bearingTemp = 0;       // K
     bool bearingTrip = false;
+    // steam turbine
+    bool isTurbine = false;
+    double turbFlow = 0, turbP1 = 0, turbT1 = 0, turbP2 = 0, turbEta = 0, turbDhs = 0, turbX2 = 1;
+    double turbH0 = 0, turbS0 = 0, turbS1 = 0, turbH2s = 0, turbH2 = 0, turbS2 = 0;
     // alternator & switchboard
     double genFreq = 0, genVoltage = 0, genVoltPu = 0, genCurrent = 0, genCurrentPu = 0;
     double genPower = 0, genReactive = 0, genPf = 1, genLoss = 0, genField = 0, genAngle = 0;

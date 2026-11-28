@@ -17,6 +17,7 @@
 #include "physics/EngineSnapshot.h"
 #include "physics/Firebox.h"
 #include "physics/Mechanics.h"
+#include "physics/Turbine.h"
 
 #include <vector>
 
@@ -36,6 +37,8 @@ public:
     const ElectricalSystem& electrical() const { return elec_; }
     const Condenser& condenser() const { return cond_; }
     const Mechanics& mechanics() const { return mech_; }
+    const Turbine& turbine() const { return turb_; }
+    bool isTurbine() const { return turbine_; }
     const std::vector<Cylinder>& cylinders() const { return cyl_; }
     const GasVolume& chest() const { return chest_; }
     const GasVolume& exhaust() const { return exhaust_; }
@@ -64,6 +67,8 @@ private:
     GasVolume chest_, receiver_, exhaust_;
     Condenser cond_;
     Mechanics mech_;
+    Turbine turb_;
+    bool turbine_ = false;
     Alternator alt_;
     ElectricalSystem elec_;
     EngineFrame frame_;
