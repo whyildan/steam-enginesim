@@ -80,7 +80,7 @@ double Boiler::levelFromVolume(double vol) const {
     return 0.5 * (lo + hi) / (2.0 * R);
 }
 
-void Boiler::step(double dt, double q, double steamOut, double feed) {
+void Boiler::step(double dt, double q, double steamOut, double feed, double feedTemp) {
     // --- safety valve (pop type with blowdown hysteresis) -------------------
     const double pSet = safetySetAbs();
     if (!sv_.open && p_ >= pSet) sv_.open = true;
@@ -92,7 +92,7 @@ void Boiler::step(double dt, double q, double steamOut, double feed) {
     sv_.flow = std::max(0.0, sv_.flow);
 
     // --- mass & energy balance ---------------------------------------------
-    const double hFeed = kCpWater * (cfg_.feedTemperature - 273.15);
+    const double hFeed = kCpWater * ((feedTemp > 0.0 ? feedTemp : cfg_.feedTemperature) - 273.15);
     const double out = std::max(0.0, steamOut) + sv_.flow;
     M_ += (feed - out) * dt;
     U_ += (q + feed * hFeed - out * props_.hg) * dt;

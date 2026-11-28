@@ -13,34 +13,38 @@ float ramp(double t, double t0, double t1, float a, float b) {
 bool within(double t, double a, double b) { return t >= a && t < b; }
 } // namespace
 
-ControlState scenarioControls(EngineType type, double t) {
+ControlState scenarioControls(const EngineConfig& cfg, double t) {
     ControlState c;
-    if (type == EngineType::Locomotive) {
-        // stand, two whistle blasts, start with drain cocks open in full gear,
-        // close cocks, notch up as the train gathers speed, long whistle.
-        c.firing = 0.55f;
-        c.blower = t < 4.0 ? 0.6f : 0.15f;
-        c.whistle = (within(t, 1.0, 1.6) || within(t, 2.0, 3.2)) ? 1.0f : 0.0f;
-        c.reverser = t < 16.0 ? 1.0f : (t < 26.0 ? 0.45f : 0.30f);
-        c.regulator = std::max(ramp(t, 3.5, 5.0, 0.0f, 0.35f), ramp(t, 9.0, 11.0, 0.35f, 0.75f));
-        if (t < 3.5) c.regulator = 0.0f;
-        c.drainCocks = t < 9.0;
-        c.whistle = std::max(c.whistle, within(t, 30.0, 32.5) ? 1.0f : 0.0f);
-        c.injector = within(t, 20.0, 27.0);
-    } else {
-        // mill: hooter, open the stop valve gradually with drain cocks open,
-        // governor takes over, load steps.
-        c.firing = 0.6f;
-        c.blower = 0.0f;
-        c.damper = 0.6f;
-        c.whistle = within(t, 1.0, 4.0) ? 1.0f : 0.0f;
-        c.regulator = ramp(t, 5.0, 12.0, 0.0f, 1.0f);
-        c.reverser = 0.6f;
-        c.drainCocks = t < 14.0;
-        c.governor = true;
-        c.brake = t < 25.0 ? 0.25f : 0.45f; // mill load
-        c.injector = within(t, 30.0, 36.0);
+    c.autoFire = true;
+    c.autoFeed = true;
+    c.damper = 1.0f;
+    c.governor = true;
+    c.cutoff = 0.6f;
+    c.cutoffLP = 0.6f;
+    // start-up hooter, open the stop valve with the drain cocks open
+    c.whistle = within(t, 1.0, 3.5) ? 1.0f : 0.0f;
+    c.regulator = ramp(t, 4.0, 10.0, 0.0f, 1.0f);
+    c.drainCocks = t < 14.0;
+    // close the breaker: the operator retries every second until the set is in range
+    // (closing an already closed breaker does nothing)
+    c.breakerClose = t >= 22.0 ? 1 + static_cast<int>(std::min(t, 54.0) - 22.0) : 0;
+    // load: lamps, then demand, motor start, heater
+    c.lamps = t >= 40.0;
+    c.demandKw = ramp(t, 44.0, 52.0, 0.0f, 60.0f);
+    c.motor = t >= 56.0;
+    c.heater = t >= 62.0;
+    // overload: push demand past what the engine can give -> frequency falls, trip
+    const float overload = static_cast<float>(cfg.alternator.ratedKVA) * 1.1f;
+    if (t >= 68.0) c.demandKw = ramp(t, 68.0, 72.0, 60.0f, overload);
+    // recovery: operator sheds load, resets and recloses
+    if (t >= 84.0) {
+        c.demandKw = 40.0f;
+        c.heater = false;
+        c.motor = false;
+        c.resetTrips = 1;
+        c.breakerClose = 40 + static_cast<int>(std::min(t, 94.0) - 84.0);
     }
+    c.whistle = std::max(c.whistle, within(t, 96.0, 98.0) ? 1.0f : 0.0f);
     return c;
 }
 

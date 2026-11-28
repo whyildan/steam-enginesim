@@ -63,7 +63,7 @@ TEST_CASE("Feedwater cools and raises level") {
 TEST_CASE("Firebox reaches a sensible steady state") {
     Firebox f;
     double q = 0;
-    for (int i = 0; i < 400000; ++i) q = f.step(1e-3, {1.0, 0.3, 1.0, 453.0}); // near-stoichiometric draught
+    for (int i = 0; i < 400000; ++i) q = f.step(1e-3, {1.0, 1.0, 453.0});
     CHECK(f.gasTemp() > 900.0);
     CHECK(f.gasTemp() < 2000.0);
     CHECK(q > 1.0e6);

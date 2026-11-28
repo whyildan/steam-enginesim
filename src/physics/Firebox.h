@@ -1,43 +1,47 @@
 #pragma once
-// Lumped firebox / combustion model.
+// Lumped furnace / combustion model (Lancashire-type flue furnace).
 //
-//  * Fuel bed mass B is fed by the fireman (firing rate) and burns at a rate
-//    limited both by the bed (k_bed * B) and by the combustion air supplied
-//    by the draft (air / AFR).
-//  * Firebox gas temperature Tg obeys an energy balance with thermal inertia
-//    (refractory + gas):  C dTg/dt = Qrelease - Qrad - m_gas cp (Tg - Tamb)
-//  * Heat to water = radiation in the firebox (eps sigma A (Tg^4 - Tw^4))
-//    + convection in the fire tubes (effectiveness-NTU heat exchanger).
-//  * Draft: natural chimney draft + blower + exhaust-steam ejector (the
-//    classic locomotive "the harder it works, the harder it draws" feedback).
+//  * Fresh coal ignites with a lag and burns as fast as the combustion air
+//    allows (air / AFR). Coal the air cannot burn piles up as "green" coal
+//    that burns off later (black smoke while it does).
+//  * Furnace gas temperature Tg obeys an energy balance with thermal inertia
+//    (brickwork + gas):  C dTg/dt = Qrelease - Qrad - m_gas cp (Tg - Tamb)
+//  * Heat to water = furnace radiation (eps sigma A (Tg^4 - Tw^4)) plus
+//    convection in the flues (effectiveness-NTU).
+//  * Optional superheater in the flue: takes heat from the gas leaving the
+//    furnace before the convective surface (counter-flow e-NTU with
+//    C_min = min(C_gas, C_steam)), raising the steam temperature.
 
 namespace steam {
 
+struct SuperheaterConfig {
+    bool   enabled = false;
+    double size    = 0.6;   // 0..1, scales the heating surface (NTU = 1.6 * size)
+};
+
 struct FireboxConfig {
-    double maxFiringRate   = 0.20;   // kg/s coal at full firing
+    double maxFiringRate   = 0.10;   // kg/s coal at full firing (360 kg/h)
     double lhv             = 29.0e6; // J/kg, bituminous coal
-    double combustionEff   = 0.82;   // fraction of fuel energy released (sparks, CO losses)
+    double combustionEff   = 0.82;   // fraction of fuel energy released (unburnt, CO losses)
     double bedBurnCoeff    = 0.02;   // 1/s, burn-off rate of accumulated green coal
     double ignitionTime    = 8.0;    // s, fresh coal takes this long to catch
-    double initialBurn     = 0.07;   // kg/s, fire state at reset
-    double initialBed      = 60.0;   // kg, base fire bed (display)
-    double maxBed          = 500.0;  // kg (firebox full)
+    double initialBurn     = 0.04;   // kg/s, fire state at reset
+    double initialBed      = 80.0;   // kg, base fire bed (display)
+    double maxBed          = 500.0;  // kg
     double airFuelRatio    = 14.0;   // kg air per kg coal (incl. excess air)
-    double fireboxArea     = 10.0;   // m^2 radiant heating surface
+    double fireboxArea     = 7.0;    // m^2 radiant heating surface
     double emissivity      = 0.75;
-    double tubeNTU         = 2.6;    // number of transfer units of tube bank
-    double thermalCapacity = 3.0e5;  // J/K, brick arch + gas
-    double naturalAir      = 0.45;   // kg/s air at rest (chimney draft)
-    double blowerAir       = 1.6;    // kg/s extra air at full blower
-    double ejectorAirPerSteam = 2.2; // kg air per kg exhaust steam (blast pipe)
+    double tubeNTU         = 2.2;    // number of transfer units of the flues
+    double thermalCapacity = 4.0e5;  // J/K
+    double naturalAir      = 1.5;    // kg/s air with the damper fully open (chimney draught)
+    SuperheaterConfig superheater;
 };
 
 struct FireboxInputs {
-    double firing;        // 0..1 fireman's firing rate
-    double blower;        // 0..1 steam blower (loco)
-    double exhaustSteam;  // kg/s, smoothed blast-pipe flow
-    double waterTemp;     // K, boiler saturation temperature
-    double damper = 1.0;  // 0..1 ashpan / flue damper opening
+    double firing;           // 0..1 firing rate
+    double damper;           // 0..1 flue damper opening
+    double waterTemp;        // K, boiler saturation temperature
+    double steamFlow = 0.0;  // kg/s steam through the superheater
 };
 
 class Firebox {
@@ -49,11 +53,14 @@ public:
 
     double gasTemp() const { return Tg_; }
     double bedMass() const { return bed_; }
-    double burnRate() const { return burn_; }        // kg/s
-    double heatRelease() const { return qRelease_; } // W
-    double heatToWater() const { return qWater_; }   // W
-    double airFlow() const { return air_; }          // kg/s
-    double airExcess() const { return airExcess_; }  // air / air needed by the coal fired (smoke if < 1)
+    double burnRate() const { return burn_; }          // kg/s
+    double fuelPower() const { return burn_ * cfg_.lhv; } // W (coal heat being burnt)
+    double heatRelease() const { return qRelease_; }   // W
+    double heatToWater() const { return qWater_; }     // W
+    double superheatPower() const { return qSuper_; }  // W into the steam
+    double superheatDelta() const { return dTsuper_; } // K above saturation
+    double airFlow() const { return air_; }            // kg/s
+    double airExcess() const { return airExcess_; }    // air / air needed by the coal fired (smoke if < 1)
     double stackTemp() const { return Tstack_; }
     const FireboxConfig& config() const { return cfg_; }
 
@@ -61,6 +68,7 @@ private:
     FireboxConfig cfg_;
     double green_ = 0, ignited_ = 0;
     double bed_ = 0, Tg_ = 0, burn_ = 0, qRelease_ = 0, qWater_ = 0, air_ = 0, airExcess_ = 1, Tstack_ = 0;
+    double qSuper_ = 0, dTsuper_ = 0;
 };
 
 } // namespace steam

@@ -43,8 +43,9 @@ public:
     void reset();
 
     // Advance by dt. q: heat input [W], steamOut: steam drawn by engine,
-    // whistle, blower, etc. [kg/s], feed: feedwater [kg/s].
-    void step(double dt, double q, double steamOut, double feed);
+    // whistle, etc. [kg/s], feed: feedwater [kg/s], feedTemp: its temperature [K]
+    // (<= 0: use the configured cold feed temperature).
+    void step(double dt, double q, double steamOut, double feed, double feedTemp = 0.0);
 
     double pressure() const { return p_; }
     double gaugePressure() const { return p_ - 101325.0; }

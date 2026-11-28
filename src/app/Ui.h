@@ -22,11 +22,13 @@ private:
     void pollData();
     void handleKeys(float dt);
     void controlsPanel();
-    void configPanel();
+    void setupPanel();
     void gaugesPanel();
+    void energyPanel();
     void plotsPanel();
     void audioPanel();
     void loadPreset(int idx);
+    void applyConfig(const EngineConfig& cfg);
     void applyControls();
 
     Simulator& sim_;
@@ -39,16 +41,16 @@ private:
     EngineView view_;
     int presetIdx_ = 0;
     bool whistleHeld_ = false;
-    bool demo_ = false;          // scripted demo drives the controls until the user takes over
-    double demoStart_ = 0;
     float whistleValve_ = 1.0f;
+    bool demo_ = false;
+    bool controlsChanged_ = false;
+    double coalAvg_ = 0, steamAvg_ = 0, effAvg_ = 0;
 
-    // histories
-    std::deque<TelemetrySample> tele_;          // high-rate, last ~2 s
-    std::vector<float> scope_;                  // last audio samples
+    std::deque<TelemetrySample> tele_;
+    std::vector<float> scope_;
     size_t scopePos_ = 0;
-    struct Slow { float t, pBoiler, pChest, level, speed, rpm, power, exhaust; };
-    std::deque<Slow> slow_;                     // ~30 s at 20 Hz
+    struct Slow { float t, pBoiler, kw, hz, volt, rpm, level; };
+    std::deque<Slow> slow_;
     float slowTimer_ = 0;
 };
 

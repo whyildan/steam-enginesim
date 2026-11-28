@@ -178,6 +178,35 @@ void Lamp(const char* label, bool on, ImU32 onColor) {
     ImGui::TextUnformatted(label);
 }
 
+void FrequencyReeds(const char* label, float freq, ImVec2 size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(28, 28, 30, 255), 4.0f);
+    const int n = 21;
+    const float t = static_cast<float>(ImGui::GetTime());
+    const float top = p0.y + 16.0f, bottom = p1.y - 4.0f;
+    for (int i = 0; i < n; ++i) {
+        const float f = 45.0f + 0.5f * i;
+        const float d = freq - f;
+        const float amp = freq > 1.0f ? std::exp(-d * d / 0.06f) : 0.0f;
+        const float x = p0.x + (i + 0.5f) * size.x / n;
+        const bool ok = f >= 47.5f && f <= 52.5f;
+        const ImU32 c = i == 10 ? IM_COL32(255, 220, 120, 255) : (ok ? IM_COL32(225, 225, 225, 255) : IM_COL32(220, 90, 70, 255));
+        const float hgt = (bottom - top) * (0.15f + 0.85f * amp * (0.65f + 0.35f * std::sin(t * 50.0f + i)));
+        dl->AddRectFilled(ImVec2(x - 3, bottom - hgt), ImVec2(x + 3, bottom), c, 1.0f);
+        if (i % 4 == 2) {
+            char b[8];
+            std::snprintf(b, sizeof b, "%d", static_cast<int>(f));
+            dl->AddText(ImVec2(x - 7, p0.y + 1), IM_COL32(180, 180, 180, 255), b);
+        }
+    }
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%s %.2f Hz", label, freq);
+    dl->AddText(ImVec2(p1.x - ImGui::CalcTextSize(buf).x - 6, p0.y + 1), IM_COL32(255, 230, 160, 255), buf);
+    ImGui::Dummy(size);
+}
+
 void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, const ImU32* colors,
                float vMax, float pMax, ImVec2 size) {
     ImGui::PushID(id);

@@ -3,3 +3,4 @@ out/
 .vs/
 *.wav
 *.csv
+build-nogui/

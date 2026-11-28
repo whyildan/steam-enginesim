@@ -1,12 +1,15 @@
 #pragma once
-// Scripted control timelines for headless rendering (--render) and demos.
+// Scripted control timeline for headless rendering (--render) and the demo.
 
 #include "core/Controls.h"
 #include "physics/EngineConfig.h"
 
 namespace steam {
 
-// Returns the operator controls at time t [s] for a demo run of the engine type.
-ControlState scenarioControls(EngineType type, double t);
+// Operator controls at time t [s]: raise speed, close the breaker, take on
+// load in steps, start a motor, overload until the protection trips, then
+// recover with less load.
+ControlState scenarioControls(const EngineConfig& cfg, double t);
+constexpr double kScenarioLength = 100.0;
 
 } // namespace steam

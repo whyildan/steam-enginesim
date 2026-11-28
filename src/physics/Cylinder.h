@@ -56,6 +56,7 @@ struct CylinderConfig {
     double wallH           = 250.0;  // W/(m^2 K) steam-wall heat transfer
     double wallCapacity    = 4.0e5;  // J/K cylinder wall
     double drainCockArea   = 1.2e-4; // m^2 per cylinder end
+    double condensationH   = 700.0;  // W/(m^2 K) wall condensation / re-evaporation coefficient
     ValveGearConfig valve;
 };
 
@@ -103,6 +104,8 @@ public:
     double lastPistonPos() const { return x_; }
     double lastForce() const { return force_; }
     double wallTemp() const { return Twall_; }
+    double condensing() const { return condRate_; }   // kg/s steam condensing on the walls (net, smoothed)
+    double filmMass() const { return film_; }          // kg water film on the walls
     const CylinderConfig& config() const { return cfg_; }
 
 private:
@@ -111,6 +114,7 @@ private:
     double pistonArea_, rodArea_, clearanceVol_;
     CylinderEnd ends_[2];
     double Twall_ = 420.0;
+    double film_ = 0.0, condRate_ = 0.0;
     double valvePos_ = 0, x_ = 0, force_ = 0;
 };
 

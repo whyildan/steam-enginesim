@@ -20,20 +20,28 @@ include(cmake/Dependencies.cmake)
 # ---------------------------------------------------------------------------
 # Core simulation + audio library (no GUI dependency, used by app and tests)
 # ---------------------------------------------------------------------------
-add_library(steamcore STATIC
+add_library(steamphysics STATIC
     src/physics/SteamTables.cpp
     src/physics/Orifice.cpp
     src/physics/Firebox.cpp
     src/physics/Boiler.cpp
     src/physics/Cylinder.cpp
-    src/physics/Drivetrain.cpp
+    src/physics/Mechanics.cpp
+    src/physics/Alternator.cpp
+    src/physics/ElectricalSystem.cpp
+    src/physics/Condenser.cpp
     src/physics/EngineConfig.cpp
     src/physics/Engine.cpp
+    src/physics/Bench.cpp
+)
+target_include_directories(steamphysics PUBLIC src)
+
+add_library(steamcore STATIC
     src/audio/SoundModel.cpp
     src/audio/Simulator.cpp
     src/audio/Scenario.cpp
 )
-target_include_directories(steamcore PUBLIC src)
+target_link_libraries(steamcore PUBLIC steamphysics)
 
 # ---------------------------------------------------------------------------
 # Application
@@ -69,7 +77,11 @@ if(STEAMSIM_BUILD_TESTS)
         tests/test_steam.cpp
         tests/test_boiler.cpp
         tests/test_engine.cpp
+        tests/test_electrical.cpp
     )
-    target_link_libraries(steamtests PRIVATE steamcore doctest_headers)
+    target_link_libraries(steamtests PRIVATE steamphysics doctest_headers)
+    if(MSVC)
+        target_compile_options(steamtests PRIVATE /wd5285)
+    endif()
     add_test(NAME steamtests COMMAND steamtests)
 endif()

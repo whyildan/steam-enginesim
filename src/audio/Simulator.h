@@ -33,7 +33,7 @@ public:
     void processWith(const ControlState& c, float* out, int frames);
 
     // UI thread API
-    AtomicControls& controls() { return controls_; }
+    ControlChannel& controls() { return controls_; }
     void requestEngine(const EngineConfig& cfg); // builds on caller thread, swaps in audio thread
     void setMix(const SoundMix& m);
     SoundMix mix() const;
@@ -58,7 +58,7 @@ private:
     double dt_;
     std::unique_ptr<Engine> engine_;
     std::unique_ptr<SoundModel> sound_;
-    AtomicControls controls_;
+    ControlChannel controls_;
 
     std::atomic<Bundle*> pending_{nullptr};
     std::atomic<Bundle*> retired_{nullptr};

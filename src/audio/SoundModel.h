@@ -14,8 +14,10 @@
 //                     slightly with jet velocity.
 //  Drain cocks, safety valve, blower, injector: jet noise of their own flows.
 //  Mechanical:        modal resonators excited at crank-angle events (dead
-//                     centres, valve reversal), rail-joint impacts per axle,
-//                     rolling noise, wheel-slip grind.
+//                     centres, valve reversal), flywheel windage, condenser air pump.
+//  Alternator:        2f magnetostriction hum + harmonics scaled with load
+//                     current (pitch follows frequency), fan noise, motor-start
+//                     growl, breaker clunk.
 //  Fire:              combustion roar scaled with heat release.
 //  Listener:          distance attenuation, air absorption, ground reflection,
 //                     reverb, limiter.
@@ -52,6 +54,7 @@ private:
     float whistle(const EngineFrame& f);
     void leaks(const EngineFrame& f, float& l, float& r);
     float mechanical(const EngineFrame& f);
+    float generator(const EngineFrame& f);
     float fire(const EngineFrame& f);
     void updateListener();
 
@@ -75,8 +78,7 @@ private:
     float chimneyDiam_ = 0.4f;
     float nozzleDiam_ = 0.127f;
 
-    // blower
-    dsp::Biquad blowerBand_;
+    dsp::OnePole condLp_;
 
     // whistle
     struct Chime {
@@ -99,16 +101,19 @@ private:
     // mechanical
     std::array<dsp::Mode, 4> rodModes_;
     std::array<dsp::Mode, 3> valveModes_;
-    std::array<dsp::Mode, 4> railModes_;
+    std::array<dsp::Mode, 4> breakerModes_;
+    dsp::Mode airPumpMode_;
     float prevCylCrank_[kMaxCylinders] = {0, 0};
     float prevValve_[kMaxCylinders] = {0, 0};
     float prevValveVel_[kMaxCylinders] = {0, 0};
-    double prevDistance_ = 0;
-    dsp::Biquad rollBand_;
-    dsp::OnePole rollLp_;
-    dsp::Biquad slipBand_;
+    float airPumpPrev_ = 0, airPumpExc_ = 0, breakerExc_ = 0;
+    int prevBreakerEvents_ = 0;
+    // alternator
+    float genPhase_ = 0;
+    dsp::OnePole genEnv_;
+    dsp::Biquad fanBand_, motorBand_;
     dsp::OnePole flywheelLp_;
-    float knockExc_ = 0, valveExc_ = 0, railExc_ = 0, excDecay_ = 0.97f;
+    float knockExc_ = 0, valveExc_ = 0, excDecay_ = 0.97f;
 
     // fire
     dsp::Biquad fireLp_, fireBand_;

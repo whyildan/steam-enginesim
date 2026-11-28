@@ -31,7 +31,7 @@ void SoundModel::init(const EngineConfig& cfg, float sampleRate) {
     portEnv_.setTime(0.001f, fs_);
     portBypassLp_.setLowpass(7000.0f, fs_);
     portBand_.set(3000.0f, 0.6f, fs_);
-    nozzleDiam_ = static_cast<float>(std::sqrt(4.0 * cfg.blastNozzleArea / kPi));
+    nozzleDiam_ = static_cast<float>(std::sqrt(4.0 * cfg.exhaustPipeArea / kPi));
     chimneyDiam_ = static_cast<float>(ac.chimneyDiameter);
     const float cGas = soundSpeedGas(static_cast<float>(ac.gasTemperature));
     const float neckArea = static_cast<float>(kPi * 0.25 * sq(ac.chimneyDiameter));
@@ -39,12 +39,11 @@ void SoundModel::init(const EngineConfig& cfg, float sampleRate) {
     float fH = cGas / kTwoPiF * std::sqrt(neckArea / (static_cast<float>(ac.smokeboxVolume) * lEff));
     fH = std::clamp(fH, 40.0f, 400.0f); // keep the cavity boom in the audible range
     helmholtz_.bandpass(fH, 1.8f, fs_);
-    chimney_.init(lEff, cGas, fs_, cfg.type == EngineType::Locomotive ? 0.72f : 0.80f,
-                  cfg.type == EngineType::Locomotive ? 2600.0f : 1400.0f);
+    chimney_.init(lEff, cGas, fs_, 0.80f, 1400.0f);
     chimneyHp_.setLowpass(28.0f, fs_);
     jetBand1_.set(500.0f, 0.8f, fs_);
     jetBand2_.set(1500.0f, 0.9f, fs_);
-    blowerBand_.bandpass(6000.0f, 0.7f, fs_);
+    condLp_.setLowpass(160.0f, fs_);
 
     // --- whistle ------------------------------------------------------------------
     chimes_.clear();
@@ -76,13 +75,17 @@ void SoundModel::init(const EngineConfig& cfg, float sampleRate) {
     for (int i = 0; i < 4; ++i) rodModes_[i].set(f0 * rodRatios[i], rodDecay[i], fs_);
     const float valveF[3] = {1250.0f, 2700.0f, 4400.0f};
     for (int i = 0; i < 3; ++i) valveModes_[i].set(valveF[i], 0.02f, fs_);
-    const float railF[4] = {75.0f, 210.0f, 1150.0f, 2600.0f};
-    const float railD[4] = {0.12f, 0.07f, 0.04f, 0.02f};
-    for (int i = 0; i < 4; ++i) railModes_[i].set(railF[i], railD[i], fs_);
-    rollBand_.bandpass(250.0f, 0.7f, fs_);
-    rollLp_.setLowpass(1800.0f, fs_);
-    slipBand_.bandpass(2300.0f, 4.0f, fs_);
     flywheelLp_.setLowpass(220.0f, fs_);
+    // switchgear: breaker clunk (frame + contacts) and the condenser air pump
+    const float brkF[4] = {85.0f, 310.0f, 1150.0f, 3400.0f};
+    const float brkD[4] = {0.15f, 0.08f, 0.04f, 0.015f};
+    for (int i = 0; i < 4; ++i) breakerModes_[i].set(brkF[i], brkD[i], fs_);
+    airPumpMode_.set(55.0f, 0.12f, fs_);
+
+    // --- alternator ---------------------------------------------------------------------
+    fanBand_.bandpass(900.0f, 0.8f, fs_);
+    genEnv_.setTime(0.05f, fs_);
+    motorBand_.bandpass(180.0f, 1.5f, fs_);
     excDecay_ = std::exp(-1.0f / (0.0008f * fs_));
 
     // --- fire --------------------------------------------------------------------------
@@ -92,7 +95,7 @@ void SoundModel::init(const EngineConfig& cfg, float sampleRate) {
 
     // --- listener ------------------------------------------------------------------------
     groundRefl_.init(static_cast<size_t>(fs_ * 0.05f));
-    reverb_.init(fs_, cfg.type == EngineType::Locomotive ? 0.78f : 0.86f, 0.35f);
+    reverb_.init(fs_, 0.86f, 0.35f);
     updateListener();
 }
 
@@ -102,11 +105,11 @@ void SoundModel::updateListener() {
     const float fc = 1500.0f + 20000.0f * std::exp(-d / 80.0f);
     airAbsorb_[0].setLowpass(fc, fs_);
     airAbsorb_[1].setLowpass(fc, fs_);
-    const float hs = cfg_.type == EngineType::Locomotive ? 3.5f : 6.0f, hl = 1.7f;
+    const float hs = 4.0f, hl = 1.7f;
     const float direct = std::sqrt(d * d + (hs - hl) * (hs - hl));
     const float refl = std::sqrt(d * d + (hs + hl) * (hs + hl));
     groundDelay_ = (refl - direct) / kAirC * fs_;
-    const float baseWet = cfg_.type == EngineType::Locomotive ? 0.05f : 0.22f;
+    const float baseWet = 0.22f; // inside / beside the engine house
     reverbWet_ = (baseWet + 0.30f * std::min(1.0f, d / 150.0f)) * mix_.reverb;
 }
 
@@ -134,15 +137,17 @@ float SoundModel::chuff(const EngineFrame& f) {
     const float n = noise_.white();
     const float turb = (jetBand1_.process(n) * 0.75f + jetBand2_.process(n) * 0.45f) * amp * 0.30f;
 
-    // blower jet (fine nozzle -> high Strouhal frequency), also into the chimney
-    const float blower = blowerBand_.process(noise2_.white()) *
-                         static_cast<float>(std::min(1.0, f.blowerFlow / 0.08)) * 0.10f;
-
     // release jets in the exhaust passages: the sharp "ch" of each beat
     const float pe = portEnv_.lp(std::min(4.0f, static_cast<float>(f.portNoise)));
     const float port = portBand_.process(noise2_.white()) * pe * 0.22f;
 
-    float src = mono + turb + blower + port;
+    if (f.condensing) {
+        // exhaust goes into the condenser shell, not to the open air: only a
+        // muffled thump through the pipework and the release hiss in the cylinder
+        const float thump = condLp_.lp(mono) * 2.5f;
+        return (thump + port * 0.25f) * mix_.exhaust;
+    }
+    float src = mono + turb + port;
     src = 0.7f * src + 0.8f * helmholtz_.process(src);
     float y = chimney_.process(src * 0.45f);
     y -= chimneyHp_.lp(y);
@@ -236,8 +241,8 @@ void SoundModel::leaks(const EngineFrame& f, float& l, float& r) {
 
 float SoundModel::mechanical(const EngineFrame& f) {
     const float w = static_cast<float>(std::abs(f.omega));
-    float knock = 0.0f, valve = 0.0f, rail = 0.0f;
-    const float pistonArea = static_cast<float>(0.25 * kPi * sq(cfg_.cylinder.bore));
+    float knock = 0.0f, valve = 0.0f;
+    const float pistonArea = static_cast<float>(0.25 * kPi * sq(cfg_.hp.bore));
     const float fRef = pistonArea * 8.0e5f;
 
     for (int i = 0; i < f.nCyl && i < kMaxCylinders; ++i) {
@@ -262,41 +267,60 @@ float SoundModel::mechanical(const EngineFrame& f) {
         if (vel != 0.0f) prevValveVel_[i] = vel;
     }
 
-    if (f.type == EngineType::Locomotive) {
-        const LocomotiveConfig& lc = cfg_.loco;
-        const double d = f.distance;
-        for (double off : lc.rodWheelbase) {
-            const double a = std::floor((prevDistance_ - off) / lc.railLength);
-            const double b = std::floor((d - off) / lc.railLength);
-            if (a != b) rail += static_cast<float>(std::min(1.0, std::abs(f.speed) / 20.0) * 0.9 + 0.1);
-        }
-        prevDistance_ = d;
+    // condenser air pump, driven off the crosshead: one stroke per revolution
+    if (f.condensing && w > 0.3f) {
+        const float c0 = static_cast<float>(std::fmod(f.crank, kTwoPi));
+        if (c0 < airPumpPrev_ - 3.0f) airPumpExc_ += 0.35f * std::min(1.0f, w / 8.0f);
+        airPumpPrev_ = c0;
     }
 
     // excite modal banks with a short noisy burst (clank rather than a click)
-    knockExc_ += knock; valveExc_ += valve; railExc_ += rail;
+    knockExc_ += knock; valveExc_ += valve;
     const float n = noise3_.white();
-    const float ek = knockExc_ * (0.6f + 0.4f * n), ev = valveExc_ * n, er = railExc_ * (0.7f + 0.3f * n);
-    knockExc_ *= excDecay_; valveExc_ *= excDecay_; railExc_ *= excDecay_;
+    const float ek = knockExc_ * (0.6f + 0.4f * n), ev = valveExc_ * n;
+    knockExc_ *= excDecay_; valveExc_ *= excDecay_;
 
     float out = 0.0f;
     const float rodW[4] = {1.0f, 0.6f, 0.35f, 0.2f};
     for (int i = 0; i < 4; ++i) out += rodModes_[i].process(ek) * rodW[i] * 0.12f;
     for (auto& m : valveModes_) out += m.process(ev) * 0.05f;
-    const float railW[4] = {1.0f, 0.7f, 0.35f, 0.15f};
-    for (int i = 0; i < 4; ++i) out += railModes_[i].process(er) * railW[i] * 0.16f;
+    out += airPumpMode_.process(airPumpExc_ * (0.6f + 0.4f * n)) * 0.25f;
+    airPumpExc_ *= excDecay_;
+    const float fw = std::min(1.0f, w / 9.0f);
+    out += flywheelLp_.lp(noise2_.white()) * fw * fw * 0.05f;
+    return out * mix_.mechanical;
+}
 
-    if (f.type == EngineType::Locomotive) {
-        const float v = static_cast<float>(std::abs(f.speed));
-        if (ctrlCounter_ == 0) rollBand_.bandpass(150.0f + 15.0f * v, 0.7f, fs_);
-        const float rollAmp = 0.06f * std::pow(std::min(1.0f, v / 25.0f), 1.5f);
-        out += rollLp_.lp(rollBand_.process(noise2_.white())) * rollAmp;
-        const float slip = static_cast<float>(std::abs(f.slipVel));
-        if (slip > 0.4f) out += slipBand_.process(noise_.white()) * std::min(1.0f, (slip - 0.4f) / 2.0f) * 0.15f;
-    } else {
-        const float fw = std::min(1.0f, w / 9.0f);
-        out += flywheelLp_.lp(noise2_.white()) * fw * fw * 0.05f;
+float SoundModel::generator(const EngineFrame& f) {
+    const float sp = static_cast<float>(f.genSpeedPu);
+    float out = 0.0f;
+    if (sp > 0.02f) {
+        // magnetostriction / slot hum at 2f with harmonics; level rises with load current
+        const float freq = static_cast<float>(f.genFreq);
+        genPhase_ += freq * invFs_;
+        if (genPhase_ > 1.0f) genPhase_ -= 1.0f;
+        const float ph = kTwoPiF * genPhase_;
+        const float load = genEnv_.lp(static_cast<float>(std::min(2.0, f.genCurrentPu)));
+        const float v = static_cast<float>(std::min(1.3, f.genVoltPu));
+        const float hum = std::sin(2.0f * ph) + 0.45f * std::sin(4.0f * ph) + 0.25f * std::sin(6.0f * ph)
+                        + 0.12f * std::sin(24.0f * ph);  // slot harmonic
+        out += hum * v * (0.015f + 0.06f * load);
+        // cooling fan / brush noise
+        out += fanBand_.process(noise3_.white()) * sp * sp * 0.05f;
+        // induction motor: starting growl, then a quiet running hum
+        if (f.motorStarting) out += (motorBand_.process(noise_.white()) * 0.5f + 0.25f * std::sin(2.0f * ph)) * 0.18f;
+        else if (f.motorRunning) out += std::sin(2.0f * ph) * 0.01f;
     }
+    // breaker operation: heavy mechanical clunk with an arc crack
+    if (f.breakerEvents != prevBreakerEvents_) {
+        breakerExc_ += 1.0f;
+        prevBreakerEvents_ = f.breakerEvents;
+    }
+    const float n = noise2_.white();
+    const float brW[4] = {1.0f, 0.7f, 0.4f, 0.25f};
+    const float e = breakerExc_ * (0.5f + 0.5f * n);
+    for (int i = 0; i < 4; ++i) out += breakerModes_[i].process(e) * brW[i] * 0.25f;
+    breakerExc_ *= excDecay_;
     return out * mix_.mechanical;
 }
 
@@ -316,7 +340,7 @@ void SoundModel::process(const EngineFrame& f, float& outL, float& outR) {
     const float w = whistle(f);
     float leakL, leakR;
     leaks(f, leakL, leakR);
-    const float m = mechanical(f);
+    const float m = mechanical(f) + generator(f);
     const float fi = fire(f);
 
     float L = c * 0.52f + w * 0.58f + m * 0.5f + fi * 0.5f + leakL;

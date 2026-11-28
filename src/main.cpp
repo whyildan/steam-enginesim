@@ -1,20 +1,22 @@
-// Steam Engine Simulator - entry point.
+// Steam power plant simulator - entry point.
 //
-//   steamsim [--demo] [--preset mill]  GUI (default); --demo plays the scripted timeline
-//   steamsim --render out.wav [--preset loco|mill] [--seconds 40] [--csv out.csv]
+//   steamsim [--demo] [--preset basic|improved|best]   GUI (default); --demo plays the scripted timeline
+//   steamsim --render out.wav [--preset ...] [--seconds 90] [--csv out.csv]
 //                                    headless render of the demo scenario
-//   steamsim --play [--preset loco|mill] [--seconds 40]
-//                                    play the demo scenario live, no GUI
+//   steamsim --play [--preset ...] [--seconds 90]   play the demo scenario live, no GUI
+//   steamsim --bench                 compare plant configurations (max kWe, kg/kWh, efficiency)
 
 #include "audio/AudioDevice.h"
 #include "audio/Scenario.h"
 #include "audio/Simulator.h"
+#include "physics/Bench.h"
 #include "physics/EngineConfig.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,10 +30,11 @@ using namespace steam;
 namespace {
 
 struct Args {
-    std::string render, csv, preset = "loco";
-    double seconds = 40.0;
+    std::string render, csv, preset = "basic";
+    double seconds = kScenarioLength;
     bool play = false;
     bool demo = false;
+    bool bench = false;
 };
 
 Args parse(int argc, char** argv) {
@@ -45,8 +48,12 @@ Args parse(int argc, char** argv) {
         else if (s == "--seconds") a.seconds = std::atof(next().c_str());
         else if (s == "--play") a.play = true;
         else if (s == "--demo") a.demo = true;
+        else if (s == "--bench") a.bench = true;
         else if (s == "--help" || s == "-h") {
-            std::printf("steamsim [--demo] [--render out.wav | --play] [--preset loco|mill] [--seconds N] [--csv out.csv]\n");
+            std::printf("steamsim [--demo] [--preset basic|improved|best]\n"
+                        "steamsim --render out.wav [--csv out.csv] [--seconds N] [--preset ...]\n"
+                        "steamsim --play [--seconds N] [--preset ...]\n"
+                        "steamsim --bench\n");
             std::exit(0);
         }
     }
@@ -60,23 +67,22 @@ int renderOffline(const Args& a) {
     const size_t total = static_cast<size_t>(a.seconds * fs);
     std::vector<float> audio(total * 2);
     FILE* csv = a.csv.empty() ? nullptr : std::fopen(a.csv.c_str(), "w");
-    if (csv) std::fprintf(csv, "t,p_boiler_barg,level,p_chest_barg,p_exhaust_barg,exhaust_kgps,jet_ms,rpm,speed_kmh,cutoff,regulator,safety_kgps,gas_K,burn_kgps,heat_MW,power_kW,slip_ms\n");
-
+    if (csv) std::fprintf(csv, "t,p_boiler_barg,level,p_chest_barg,p_exhaust_bara,rpm,freq_hz,volt_v,current_a,power_kw,"
+                               "breaker,trip,indicated_kw,steam_kgph,coal_kgph,superheat_k,feed_c,cond_bara,firing\n");
     const int block = 480; // 10 ms
     Snapshot snap;
     for (size_t i = 0; i < total; i += block) {
         const int n = static_cast<int>(std::min<size_t>(block, total - i));
         const double t = static_cast<double>(i) / fs;
-        sim.processWith(scenarioControls(cfg.type, t), audio.data() + 2 * i, n);
+        sim.processWith(scenarioControls(cfg, t), audio.data() + 2 * i, n);
         if (csv && sim.fetchSnapshot(snap)) {
-            std::fprintf(csv, "%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.2f,%.2f,%.3f,%.3f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f\n",
-                         snap.time, (snap.pBoiler - 101325) / 1e5, snap.levelApparent,
-                         (snap.pChest - 101325) / 1e5, (snap.pExhaust - 101325) / 1e5, snap.exhaustFlow,
-                         snap.exhaustJetVel, snap.rpm, snap.speed * 3.6, snap.cutoff, snap.effectiveRegulator,
-                         snap.safetyFlow, snap.gasTemp, snap.burnRate, snap.heatRelease / 1e6,
-                         snap.indicatedPower / 1e3, snap.slipVel);
+            std::fprintf(csv, "%.3f,%.4f,%.4f,%.4f,%.4f,%.2f,%.3f,%.1f,%.1f,%.2f,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.4f,%.3f\n",
+                         snap.time, (snap.pBoiler - 101325) / 1e5, snap.levelApparent, (snap.pChest - 101325) / 1e5,
+                         snap.pExhaust / 1e5, snap.rpm, snap.genFreq, snap.genVoltage, snap.genCurrent,
+                         snap.genPower / 1e3, snap.breakerClosed ? 1 : 0, snap.tripReason, snap.indicatedPower / 1e3,
+                         snap.regulatorFlow * 3600.0, snap.burnRate * 3600.0, snap.superheat, snap.feedTemp - 273.15,
+                         snap.pCondenser / 1e5, snap.firingActual);
         }
-        // drain rings so they do not fill (unused offline)
         while (sim.telemetry().pop()) {}
         while (sim.scope().pop()) {}
     }
@@ -102,7 +108,7 @@ int playLive(const Args& a) {
     for (;;) {
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (t > a.seconds) break;
-        sim.controls().store(scenarioControls(cfg.type, t));
+        sim.controls().store(scenarioControls(cfg, t));
         while (sim.telemetry().pop()) {}
         while (sim.scope().pop()) {}
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -111,17 +117,59 @@ int playLive(const Args& a) {
     return 0;
 }
 
+int runBenchTable() {
+    struct Case { const char* name; EngineConfig cfg; };
+    std::vector<Case> cases;
+    cases.push_back({"Basic (single, non-condensing)", Presets::basic()});
+    { EngineConfig c = Presets::basic(); c.feedHeater.enabled = true; cases.push_back({"Basic + feedwater heater", c}); }
+    { EngineConfig c = Presets::basic(); c.firebox.superheater.enabled = true; cases.push_back({"Basic + superheater", c}); }
+    { EngineConfig c = Presets::basic(); c.condenser.enabled = true; cases.push_back({"Basic + condenser", c}); }
+    cases.push_back({"Improved (twin + SH + feed heater)", Presets::improved()});
+    { EngineConfig c = Presets::best(); c.condenser.enabled = false; c.firebox.superheater.enabled = false;
+      c.feedHeater.enabled = false; cases.push_back({"Compound only", c}); }
+    cases.push_back({"Best (compound+SH+cond+FWH)", Presets::best()});
+
+    std::printf("Running %zu plant configurations in parallel (a minute or two)...\n\n", cases.size());
+    struct Out { BenchResult maxc, at90; };
+    std::vector<std::future<Out>> jobs;
+    for (const auto& c : cases) {
+        const EngineConfig cfg = c.cfg;
+        jobs.push_back(std::async(std::launch::async, [cfg]() {
+            Out o;
+            o.maxc = findMaxContinuous(cfg, 150.0, 6);
+            BenchOptions opt;
+            opt.demandKw = 90.0;
+            opt.seconds = 130.0;
+            o.at90 = runBench(cfg, opt);
+            return o;
+        }));
+    }
+    std::printf("| Configuration | max continuous kWe | limited by | steam kg/kWh @90 kW | coal kg/kWh @90 kW | overall eff. @90 kW | superheat K | condenser bar abs | feed C |\n");
+    std::printf("|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const Out o = jobs[i].get();
+        std::printf("| %s | %.0f | %s | %.1f | %.2f | %.1f %% | %.0f | %.2f | %.0f |\n", cases[i].name, o.maxc.kWe, o.maxc.limit,
+                    o.at90.steamRate, o.at90.coalRate, o.at90.overallEff * 100.0, o.at90.superheatK,
+                    o.at90.pCondBar, o.at90.feedTempC);
+        std::fflush(stdout);
+    }
+    std::printf("\nmax continuous = highest demand the boiler can sustain at full firing with f >= 48.5 Hz and no trip "
+                "(alternator %.0f kVA).\n", Presets::basic().alternator.ratedKVA);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const Args a = parse(argc, argv);
+    if (a.bench) return runBenchTable();
     if (!a.render.empty()) return renderOffline(a);
     if (a.play) return playLive(a);
 #ifdef STEAMSIM_GUI
     App app;
     return app.run(a.demo, a.preset.c_str());
 #else
-    std::printf("GUI not built; use --render or --play\n");
+    std::printf("GUI not built; use --render, --play or --bench\n");
     return 0;
 #endif
 }

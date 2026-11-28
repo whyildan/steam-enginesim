@@ -1,5 +1,5 @@
 #pragma once
-// Plain-data views of the engine state, passed from the audio thread to the
+// Plain-data views of the plant state, passed from the audio thread to the
 // UI (Snapshot, latest value) and to the sound model (EngineFrame, per step).
 
 #include "core/Controls.h"
@@ -11,36 +11,40 @@ constexpr int kMaxCylinders = 2;
 
 // Per physics step - everything the sound model listens to.
 struct EngineFrame {
-    EngineType type = EngineType::Locomotive;
-    double exhaustFlow = 0;     // kg/s leaving blast nozzle / exhaust pipe
+    double exhaustFlow = 0;     // kg/s leaving to atmosphere (or into the condenser)
     double exhaustJetVel = 0;   // m/s
-    double portNoise = 0;       // Lighthill drive of the exhaust-port release jets, sqrt(m U^7) normalised
-    double portJetFreq = 3000;  // Hz, Strouhal peak of the port jets
+    bool   condensing = false;
+    double portNoise = 0;       // Lighthill drive of the exhaust-port release jets
+    double portJetFreq = 3000;  // Hz
     double drainFlow[kMaxCylinders] = {0, 0};
     double drainJetVel = 0;
     double safetyFlow = 0, safetyJetVel = 0;
     double whistleFlow = 0, whistleJetVel = 0, whistleValve = 0;
-    double blowerFlow = 0;
     double injectorSteam = 0;
     double boilerPressure = 0, boilerTemp = 0;
     double burnRate = 0, airFlow = 0, heatRelease = 0;
-    double crank = 0, omega = 0, speed = 0, distance = 0, slipVel = 0;
+    double crank = 0, omega = 0;
     int nCyl = 0;
     double cylForce[kMaxCylinders] = {0, 0};
     double cylCrank[kMaxCylinders] = {0, 0};
     double valvePos[kMaxCylinders] = {0, 0};
     double governorPhi = 0;
+    // alternator
+    double genFreq = 0, genSpeedPu = 0, genVoltPu = 0, genCurrentPu = 0, genPowerPu = 0;
+    int breakerEvents = 0;
+    bool motorStarting = false, motorRunning = false;
 };
 
 struct CylinderSnap {
     double pHead = 0, pCrank = 0, vHead = 0, vCrank = 0;
     double piston = 0, valve = 0, force = 0, wallT = 0;
-    double admHead = 0, exhHead = 0, admCrank = 0, exhCrank = 0;  // port areas m^2
+    double admHead = 0, exhHead = 0, admCrank = 0, exhCrank = 0;
     double tHead = 0, tCrank = 0;
+    double condensing = 0;  // kg/s on the walls
 };
 
 struct Snapshot {
-    EngineType type = EngineType::Locomotive;
+    Layout layout = Layout::Single;
     double time = 0;
     // boiler
     double pBoiler = 0, tBoiler = 0, level = 0, levelApparent = 0, waterMass = 0, steamMass = 0;
@@ -48,15 +52,34 @@ struct Snapshot {
     bool safetyOpen = false, lowWater = false;
     // fire
     double gasTemp = 0, burnRate = 0, heatRelease = 0, heatToWater = 0, bedMass = 0, airExcess = 1, stackTemp = 0, airFlow = 0;
+    double firingActual = 0;
+    double superheat = 0, steamTemp = 0, superheatPower = 0;
     // steam path
-    double pChest = 0, tChest = 0, pExhaust = 0, regulatorFlow = 0, exhaustFlow = 0, exhaustJetVel = 0;
-    double whistleFlow = 0, blowerFlow = 0, drainFlow = 0, injectorFeed = 0;
-    double cutoff = 0, effectiveRegulator = 0;
+    double pChest = 0, tChest = 0, pReceiver = 0, pExhaust = 0, regulatorFlow = 0, exhaustFlow = 0, exhaustJetVel = 0;
+    double whistleFlow = 0, drainFlow = 0, injectorFeed = 0, feedTemp = 0, feedValveActual = 0;
+    double cutoff = 0, cutoffLP = 0, effectiveRegulator = 0, cylCondensation = 0;
+    // condenser
+    bool condensing = false;
+    double pCondenser = 0, coolingOutT = 0, hotwellT = 0, condensate = 0, heatRejected = 0;
     // motion
-    double crank = 0, omega = 0, rpm = 0, speed = 0, distance = 0, slipVel = 0, tractive = 0;
-    double indicatedPower = 0, governorPhi = 0, governorThrottle = 0, loadTorque = 0;
+    double crank = 0, omega = 0, rpm = 0;
+    double governorPhi = 0, governorThrottle = 0, governorMidRpm = 0;
+    bool overspeedTrip = false;
+    // alternator & switchboard
+    double genFreq = 0, genVoltage = 0, genVoltPu = 0, genCurrent = 0, genCurrentPu = 0;
+    double genPower = 0, genReactive = 0, genPf = 1, genLoss = 0, genField = 0, genAngle = 0;
+    bool breakerClosed = false;
+    int tripReason = 0;
+    char breakerMsg[64] = {};
+    bool motorStarting = false;
+    double ufTimer = 0, ocTimer = 0;
+    // energy accounting (smoothed powers, W)
+    double fuelPower = 0, steamPower = 0, indicatedPower = 0, shaftPower = 0, frictionPower = 0;
+    double steamRate = 0, coalRate = 0, overallEff = 0;   // kg/kWh, kg/kWh (steady-state), fraction
+    double coalRateNow = 0, boilerEff = 0;               // kg/kWh at the current firing, fraction
+    double energyKWh = 0, coalTotal = 0, waterTotal = 0;
     // totals for visual particle spawning (monotonic counters, kg)
-    double totalExhaust = 0, totalSafety = 0, totalWhistle = 0, totalDrain = 0, totalEvaporated = 0, totalBurnt = 0;
+    double totalExhaust = 0, totalSafety = 0, totalWhistle = 0, totalDrain = 0;
     int nCyl = 0;
     CylinderSnap cyl[kMaxCylinders];
     ControlState controls;

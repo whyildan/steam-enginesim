@@ -19,9 +19,23 @@ This list maps the papers and classical sources behind the simulator to the code
 |---|---|---|
 | Indicator-diagram theory: admission, cut-off, expansion, release, compression (e.g. Peabody, *Manual of the Steam-Engine Indicator*; Open Source Ecology, "Steam Engine Specifications/Indicator Diagrams") | Valve-diagram port areas (lap, lead, exhaust lap) and per-end control volumes | `src/physics/Cylinder.cpp` |
 | Slider-crank kinematics | Piston position and dx/dθ for torque by virtual work | `src/physics/Cylinder.cpp` |
-| W. J. Davis Jr., "The tractive resistance of electric locomotives and cars", *GE Review* (1926): R = A + Bv + Cv² | Train resistance | `src/physics/Drivetrain.cpp` |
-| Wheel–rail creep/adhesion (creep-force curve that peaks, then falls toward kinetic friction) | Emergent wheel slip | `src/physics/Drivetrain.cpp` |
-| J. C. Maxwell, "On Governors", *Proc. R. Soc.* 16 (1868) | Watt fly-ball governor dynamics for the mill engine | `src/physics/Drivetrain.cpp` |
+| J. C. Maxwell, "On Governors", *Proc. R. Soc.* 16 (1868) | Watt fly-ball governor dynamics with speed trim and droop | `src/physics/Mechanics.cpp` |
+| Cylinder condensation and re-evaporation (initial condensation), and the benefit of superheating and compounding: W. Ripper, *Steam Engine Theory and Practice* (1889 onwards); D. K. Clark, *The Steam Engine* (1890) | Wall condensation / re-evaporation model in each cylinder end | `src/physics/Cylinder.cpp` |
+| Compound expansion with an intermediate receiver | Tandem compound: HP exhausts into a receiver volume that feeds the LP | `src/physics/Engine.cpp` |
+| Surface condenser practice: heat-rejection rate UA·ΔT, vacuum = steam + air partial pressure, air pump | Condenser model, hotwell feed temperature | `src/physics/Condenser.cpp` |
+| Feedwater heating by exhaust steam (heater effectiveness) | Feed heater | `src/physics/Engine.cpp` |
+| Willans line / steam rate per kWh as the figure of merit of steam engines | Bench outputs: steam kg/kWh and coal kg/kWh | `src/physics/Bench.cpp` |
+| Heat-exchanger ε-NTU method (counter-flow) | Flue convection and superheater heat transfer | `src/physics/Firebox.cpp` |
+
+## Alternator and electrical system
+
+| Source | Used for | Code |
+|---|---|---|
+| P. Kundur, *Power System Stability and Control* (McGraw-Hill, 1994), ch. 3–5 (synchronous machine, excitation systems) | Phasor model: EMF ∝ speed × field, synchronous reactance, PI AVR with field lag and ceiling, losses | `src/physics/Alternator.cpp` |
+| Synchronous speed: f = p·n/60 (p pole pairs) | Frequency follows engine speed through the belt ratio | `src/physics/Alternator.cpp` |
+| Induction motor starting current (typically 5–7× rated, low power factor) | Motor inrush dip | `src/physics/ElectricalSystem.cpp` |
+| Under-/over-frequency, over-current and under-voltage relays with definite time delay; synchronising check before closing | Switchboard protection | `src/physics/ElectricalSystem.cpp` |
+| Transformer and machine magnetostriction hum at twice the line frequency | Alternator hum in the sound model | `src/audio/SoundModel.cpp` |
 
 ## Sound
 
@@ -32,7 +46,7 @@ This list maps the papers and classical sources behind the simulator to the code
 | M. J. Lighthill, "On sound generated aerodynamically I. General theory", *Proc. R. Soc. A* 211 (1952) | Jet noise: acoustic power ∝ ρU⁸D²/c⁵, so p_rms ∝ sqrt(ṁ U⁷). The spectrum peaks at Strouhal ≈ 0.2. Used for the blast nozzle, port release jets, drain cocks and safety valve. | `src/physics/Engine.cpp`, `src/audio/SoundModel.cpp` |
 | R. H. Henrywood, A. Agarwal, "The aeroacoustics of a steam kettle", *Physics of Fluids* 25, 107101 (2013), doi:10.1063/1.4821782 | Whistle regimes: breathy/Helmholtz at low flow, and a tonal jet-edge/hole-tone above a flow threshold | `SoundModel::whistle` |
 | "Steam whistle", Wikipedia — https://en.wikipedia.org/wiki/Steam_whistle | Pitch set by bell length (quarter-wave) and rising with valve opening. Multi-chime chords. | `SoundModel::whistle` |
-| "What makes a steam locomotive chuff sound?", *Trains* magazine — https://www.trains.com/?p=194527 | Four exhaust beats per wheel revolution for a 2-cylinder double-acting engine (checked in the unit tests) | `tests/test_engine.cpp` |
+| "What makes a steam locomotive chuff sound?", *Trains* magazine — https://www.trains.com/?p=194527 | Exhaust beats: two per revolution per double-acting cylinder | `src/audio/SoundModel.cpp` |
 | J. O. Smith III, *Physical Audio Signal Processing* (CCRMA, online book) | Digital waveguide pipe with lossy reflection filter, modal resonators | `src/audio/Dsp.h` |
 | A. Farnell, *Designing Sound* (MIT Press, 2010) | General procedural-audio method (noise sources shaped by physically motivated filters) | `src/audio/SoundModel.cpp` |
 | M. R. Schroeder; J. Dattorro / "Freeverb" topology | Small stereo reverb for the listener environment | `src/audio/Dsp.h` |

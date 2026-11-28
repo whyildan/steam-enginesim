@@ -1,6 +1,7 @@
 #include "physics/Cylinder.h"
 
 #include "physics/Orifice.h"
+#include "physics/SteamTables.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,7 @@ void Cylinder::reset(double pInit, double TInit) {
     ends_[0].gas.setState(pInit, TInit, headVolume(x));
     ends_[1].gas.setState(pInit, TInit, crankVolume(x));
     Twall_ = TInit;
+    film_ = condRate_ = 0.0;
     x_ = x;
     force_ = 0.0;
 }
@@ -90,6 +92,8 @@ double Cylinder::step(double dt, double crankAngle, double omega, const ValveTim
     const FlowEnd exhEnd{exhaust.p(), exhaust.rho()};
     const FlowEnd atm{kPatm, kRhoAir};
     double qWallTotal = 0.0;
+    double netCond = 0.0;
+    constexpr double kHfg = 2.2e6; // J/kg latent heat (approx. over the working range)
 
     for (int i = 0; i < 2; ++i) {
         CylinderEnd& e = ends_[i];
@@ -109,10 +113,33 @@ double Cylinder::step(double dt, double crankAngle, double omega, const ValveTim
         const double qWall = cfg_.wallH * aWall * (Twall_ - g.T());
         qWallTotal += qWall;
 
-        const double dV = newV[i] - g.V;
+        // Initial condensation / re-evaporation: steam condenses on walls colder
+        // than its saturation temperature and the film flashes off again when the
+        // pressure falls during exhaust (the classic cylinder loss that
+        // superheating and compounding reduce).
         const double p = g.p();
-        g.m += (ma - me - md) * dt;
-        g.U += (ma * ha - me * he - md * g.h() + qWall) * dt - p * dV;
+        double mc = 0.0, ec = 0.0, qLatent = 0.0;
+        if (p > 2000.0) {
+            const double Ts = SteamTables::tSat(p);
+            if (Twall_ < Ts) {
+                mc = std::min(cfg_.condensationH * aWall * (Ts - Twall_) / kHfg, 0.3 * g.m / dt);
+                ec = mc * g.h();
+                qLatent = mc * kHfg;
+                film_ += mc * dt;
+            } else if (film_ > 0.0) {
+                const double mev = std::min(cfg_.condensationH * aWall * (Twall_ - Ts) / kHfg, film_ / dt);
+                mc = -mev;
+                ec = -mev * GasVolume::cp * Ts;
+                qLatent = -mev * kHfg;
+                film_ = std::max(0.0, film_ - mev * dt);
+            }
+        }
+        qWallTotal -= qLatent; // latent heat goes into (or comes out of) the wall
+        netCond += mc;
+
+        const double dV = newV[i] - g.V;
+        g.m += (ma - me - md - mc) * dt;
+        g.U += (ma * ha - me * he - md * g.h() + qWall - ec) * dt - p * dV;
         g.V = newV[i];
         g.m = std::max(g.m, 1e-7);
         g.U = std::max(g.U, g.m * GasVolume::cv * 200.0);
@@ -127,6 +154,10 @@ double Cylinder::step(double dt, double crankAngle, double omega, const ValveTim
         eExh += me * he;
         mDrainTotal += md;
     }
+
+    condRate_ += (netCond - condRate_) * std::min(1.0, dt / 0.5);
+    // drain cocks also blow the water film out
+    film_ = std::max(0.0, film_ - drainOpen * 0.02 * dt);
 
     // wall: exchange with steam, jacketing from the steam chest, loss to ambient
     const double qJacket = 400.0 * (chest.T() - Twall_) - 30.0 * (Twall_ - kTamb);

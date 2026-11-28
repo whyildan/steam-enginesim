@@ -22,6 +22,9 @@ void GaugeGlass(const char* label, float level, float apparent, float crown, flo
 
 void Lamp(const char* label, bool on, ImU32 onColor);
 
+// Vibrating-reed frequency meter, 45..55 Hz in 0.5 Hz steps.
+void FrequencyReeds(const char* label, float freq, ImVec2 size);
+
 struct PvPoint { float v, p; };
 // Indicator diagram for up to 4 traces.
 void PvDiagram(const char* id, const std::vector<PvPoint>* traces, int nTraces, const ImU32* colors,
