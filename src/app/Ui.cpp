@@ -147,9 +147,9 @@ void Ui::frame(float dt) {
     if (ImGui::Begin("Power house", nullptr, kPanel)) {
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         view_.draw(snap_, cfg_, ImVec2(avail.x, avail.y - ImGui::GetFrameHeightWithSpacing()), dt);
-        ImGui::Checkbox("Labels", &view_.showLabels);
+        ImGui::Checkbox("Callouts & key", &view_.showLabels);
         ImGui::SameLine();
-        ImGui::Checkbox("Cylinder cutaway", &view_.showInset);
+        ImGui::Checkbox("Cylinder details", &view_.showInset);
         ImGui::SameLine();
         ImGui::TextDisabled("  colours: blue = vacuum/atmospheric ... red = boiler pressure");
     }

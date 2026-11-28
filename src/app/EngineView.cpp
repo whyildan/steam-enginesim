@@ -10,37 +10,192 @@
 namespace steam {
 
 using ui::blackbody;
+using ui::lerpColor;
 using ui::pressureColor;
-using ui::withAlpha;
+using Xf = EngineView::Xf;
 
 namespace {
-constexpr size_t kMaxParticles = 3500;
+constexpr size_t kMaxParticles = 3000;
 constexpr float kPiF = 3.14159265f;
 
-ImU32 col(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
+// ---- drawing-sheet palette -------------------------------------------------
+const ImU32 kPaper     = IM_COL32(239, 231, 212, 255);
+const ImU32 kPaperDark = IM_COL32(226, 216, 192, 255);
+const ImU32 kInk       = IM_COL32(43, 38, 32, 255);
+const ImU32 kInkSoft   = IM_COL32(43, 38, 32, 150);
+const ImU32 kHatch     = IM_COL32(43, 38, 32, 85);
+const ImU32 kBrick     = IM_COL32(205, 160, 128, 255);
+const ImU32 kMetal     = IM_COL32(196, 192, 182, 255);
+const ImU32 kConcrete  = IM_COL32(214, 206, 188, 255);
+const ImU32 kWater     = IM_COL32(112, 158, 200, 230);
+const ImU32 kCopper    = IM_COL32(190, 120, 70, 255);
+const ImU32 kBrass     = IM_COL32(196, 160, 80, 255);
+
 ImU32 fromVec(const ImVec4& v, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(v.x, v.y, v.z, a)); }
 
-void rectM(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 fill, ImU32 outline = 0, float th = 1.5f, float rounding = 0) {
-    const ImVec2 mn(std::min(a.x, b.x), std::min(a.y, b.y)), mx(std::max(a.x, b.x), std::max(a.y, b.y));
-    if (fill) dl->AddRectFilled(mn, mx, fill, rounding);
-    if (outline) dl->AddRect(mn, mx, outline, rounding, 0, th);
+// Pressure tint softened towards the paper so fluids read like a coloured drawing.
+ImU32 fluid(double pAbs, double pMax, float alpha = 1.0f) {
+    return ui::withAlpha(lerpColor(pressureColor(pAbs, pMax), kPaper, 0.3f), alpha);
 }
 
-void label(ImDrawList* dl, ImVec2 p, const char* txt, ImU32 c = IM_COL32(255, 255, 255, 210)) {
-    dl->AddText(ImVec2(p.x + 1, p.y + 1), IM_COL32(0, 0, 0, 170), txt);
-    dl->AddText(p, c, txt);
-}
-
-ImU32 lerpColorFeed(double T) {
+ImU32 feedColor(double T) {
     const float t = static_cast<float>(std::clamp((T - 288.0) / 80.0, 0.0, 1.0));
-    return ui::lerpColor(IM_COL32(60, 130, 220, 255), IM_COL32(235, 130, 60, 255), t);
+    return lerpColor(kWater, IM_COL32(214, 132, 82, 255), t);
+}
+
+ImVec2 mn(ImVec2 a, ImVec2 b) { return ImVec2(std::min(a.x, b.x), std::min(a.y, b.y)); }
+ImVec2 mx(ImVec2 a, ImVec2 b) { return ImVec2(std::max(a.x, b.x), std::max(a.y, b.y)); }
+
+// 45 degree section hatching inside a screen rectangle.
+void hatch(ImDrawList* dl, ImVec2 a, ImVec2 b, float spacing, ImU32 c, bool cross = false) {
+    const ImVec2 lo = mn(a, b), hi = mx(a, b);
+    dl->PushClipRect(lo, hi, true);
+    const float h = hi.y - lo.y;
+    for (float x = lo.x - h; x < hi.x; x += spacing) {
+        dl->AddLine(ImVec2(x, hi.y), ImVec2(x + h, lo.y), c, 1.0f);
+        if (cross) dl->AddLine(ImVec2(x, lo.y), ImVec2(x + h, hi.y), c, 1.0f);
+    }
+    dl->PopClipRect();
+}
+
+void box(ImDrawList* dl, const Xf& xf, float x0, float y0, float x1, float y1, ImU32 fill, float lw, ImU32 line = kInk, float round = 0) {
+    const ImVec2 a = mn(xf.P(x0, y0), xf.P(x1, y1)), b = mx(xf.P(x0, y0), xf.P(x1, y1));
+    if (fill) dl->AddRectFilled(a, b, fill, round);
+    if (lw > 0) dl->AddRect(a, b, line, round, 0, lw);
+}
+
+// A sectioned solid: fill + hatch + ink outline.
+void section(ImDrawList* dl, const Xf& xf, float x0, float y0, float x1, float y1, ImU32 fill, float lw, float spacing = 5.0f, bool cross = false) {
+    box(dl, xf, x0, y0, x1, y1, fill, 0);
+    hatch(dl, xf.P(x0, y0), xf.P(x1, y1), spacing, kHatch, cross);
+    box(dl, xf, x0, y0, x1, y1, 0, lw);
+}
+
+// Brickwork: fill, courses and a light diagonal.
+void brick(ImDrawList* dl, const Xf& xf, float x0, float y0, float x1, float y1, float lw) {
+    box(dl, xf, x0, y0, x1, y1, kBrick, 0);
+    const ImVec2 lo = mn(xf.P(x0, y0), xf.P(x1, y1)), hi = mx(xf.P(x0, y0), xf.P(x1, y1));
+    dl->PushClipRect(lo, hi, true);
+    const float course = std::max(3.0f, xf.L(0.15f));
+    int row = 0;
+    for (float y = hi.y; y > lo.y; y -= course, ++row) {
+        dl->AddLine(ImVec2(lo.x, y), ImVec2(hi.x, y), IM_COL32(120, 80, 60, 90), 1.0f);
+        const float brickW = course * 2.0f;
+        for (float x = lo.x + (row % 2 ? brickW * 0.5f : 0.0f); x < hi.x; x += brickW)
+            dl->AddLine(ImVec2(x, y), ImVec2(x, y - course), IM_COL32(120, 80, 60, 70), 1.0f);
+    }
+    dl->PopClipRect();
+    box(dl, xf, x0, y0, x1, y1, 0, lw);
+}
+
+// Pipe: ink casing, fluid core, moving flow chevrons.
+void pipe(ImDrawList* dl, const Xf& xf, const ImVec2* pts, int n, ImU32 fluidCol, float widthM, float flow, float t, float lw) {
+    const float w = std::max(3.0f, xf.L(widthM));
+    for (int i = 1; i < n; ++i) dl->AddLine(xf.P(pts[i - 1].x, pts[i - 1].y), xf.P(pts[i].x, pts[i].y), kInk, w + 2.0f * lw);
+    for (int i = 0; i < n; ++i) dl->AddCircleFilled(xf.P(pts[i].x, pts[i].y), (w + 2.0f * lw) * 0.5f, kInk, 12);
+    for (int i = 1; i < n; ++i) dl->AddLine(xf.P(pts[i - 1].x, pts[i - 1].y), xf.P(pts[i].x, pts[i].y), fluidCol, w);
+    for (int i = 0; i < n; ++i) dl->AddCircleFilled(xf.P(pts[i].x, pts[i].y), w * 0.5f, fluidCol, 12);
+    if (flow <= 0.0f) return;
+    const float spacing = 0.6f;
+    for (int i = 1; i < n; ++i) {
+        const ImVec2 a = pts[i - 1], b = pts[i];
+        const float len = std::hypot(b.x - a.x, b.y - a.y);
+        if (len < 1e-3f) continue;
+        const float ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+        for (float d = std::fmod(t * (0.4f + 1.2f * std::min(flow, 1.0f)), spacing); d < len; d += spacing) {
+            const ImVec2 c = xf.P(a.x + ux * d, a.y + uy * d);
+            const float k = w * 0.32f;
+            // chevron pointing along the flow (screen y is flipped)
+            const ImVec2 dir(ux, -uy), nrm(uy, ux);
+            dl->AddLine(ImVec2(c.x - dir.x * k + nrm.x * k, c.y - dir.y * k + nrm.y * k), c, kInkSoft, 1.2f);
+            dl->AddLine(ImVec2(c.x - dir.x * k - nrm.x * k, c.y - dir.y * k - nrm.y * k), c, kInkSoft, 1.2f);
+        }
+    }
+}
+
+// Standard globe/gate valve symbol: two triangles nose to nose.
+void valveSymbol(ImDrawList* dl, const Xf& xf, float x, float y, float sz, bool vertical, ImU32 fill, float lw) {
+    const ImVec2 c = xf.P(x, y);
+    const float s = xf.L(sz);
+    ImVec2 a1, a2, b1, b2;
+    if (!vertical) { a1 = {c.x - s, c.y - s * 0.6f}; a2 = {c.x - s, c.y + s * 0.6f}; b1 = {c.x + s, c.y - s * 0.6f}; b2 = {c.x + s, c.y + s * 0.6f}; }
+    else { a1 = {c.x - s * 0.6f, c.y - s}; a2 = {c.x + s * 0.6f, c.y - s}; b1 = {c.x - s * 0.6f, c.y + s}; b2 = {c.x + s * 0.6f, c.y + s}; }
+    dl->AddTriangleFilled(a1, a2, c, fill);
+    dl->AddTriangleFilled(b1, b2, c, fill);
+    dl->AddTriangle(a1, a2, c, kInk, lw);
+    dl->AddTriangle(b1, b2, c, kInk, lw);
+    // stem + handwheel
+    dl->AddLine(c, ImVec2(c.x, c.y - s * 1.6f), kInk, lw);
+    dl->AddLine(ImVec2(c.x - s * 0.7f, c.y - s * 1.6f), ImVec2(c.x + s * 0.7f, c.y - s * 1.6f), kInk, lw * 1.5f);
+}
+
+void wheel(ImDrawList* dl, const Xf& xf, float cx, float cy, float r, float angle, int spokes, float rimM, float lw) {
+    const ImVec2 c = xf.P(cx, cy);
+    const float R = xf.L(r), rim = std::max(3.0f, xf.L(rimM));
+    dl->AddCircleFilled(c, R, kMetal, 64);
+    dl->AddCircleFilled(c, R - rim, kPaperDark, 64);
+    for (int i = 0; i < spokes; ++i) {
+        const float a = angle + 2.0f * kPiF * i / spokes;
+        const ImVec2 e(c.x + std::cos(a) * (R - rim), c.y - std::sin(a) * (R - rim));
+        dl->AddLine(c, e, kInk, std::max(lw, R * 0.045f) + 1.5f);
+        dl->AddLine(c, e, kMetal, std::max(lw, R * 0.045f));
+    }
+    dl->AddCircle(c, R, kInk, 64, lw);
+    dl->AddCircle(c, R - rim, kInk, 64, lw);
+    dl->AddCircleFilled(c, R * 0.13f, kMetal, 24);
+    dl->AddCircle(c, R * 0.13f, kInk, 24, lw);
+    dl->AddCircleFilled(c, std::max(1.5f, R * 0.04f), kInk, 12);
+}
+
+void text(ImDrawList* dl, ImVec2 p, const char* s, ImU32 c = kInk, float size = 0.0f) {
+    ImFont* f = ImGui::GetFont();
+    dl->AddText(f, size > 0 ? size : ImGui::GetFontSize(), p, c, s);
 }
 
 float sliderX(float crankX, float rc, float L, float a) {
     return crankX + rc * std::cos(a) + std::sqrt(L * L - (rc * std::sin(a)) * (rc * std::sin(a)));
 }
+
+// Sectioned double-acting cylinder with its valve chest and D slide valve.
+void cylinderSection(ImDrawList* dl, const Xf& xf, const CylinderSnap& c, double pChestSrc, double pMax,
+                     float x0, float x1, float y, float r, float xPiston, float lw, float alpha) {
+    const float wall = 0.07f;
+    const ImU32 metal = ui::withAlpha(kMetal, alpha);
+    // casing (sectioned walls and covers)
+    section(dl, xf, x0 - wall, y + r, x1 + wall, y + r + wall, metal, lw * alpha, 4.0f);
+    section(dl, xf, x0 - wall, y - r - wall, x1 + wall, y - r, metal, lw * alpha, 4.0f);
+    section(dl, xf, x0 - wall, y - r, x0, y + r, metal, lw * alpha, 4.0f);
+    section(dl, xf, x1, y - r, x1 + wall, y + r, metal, lw * alpha, 4.0f);
+    // the two working spaces, tinted by their pressure
+    box(dl, xf, x0, y - r, xPiston - 0.06f, y + r, fluid(c.pCrank, pMax, alpha), 0);
+    box(dl, xf, xPiston + 0.06f, y - r, x1, y + r, fluid(c.pHead, pMax, alpha), 0);
+    // piston
+    section(dl, xf, xPiston - 0.06f, y - r, xPiston + 0.06f, y + r, metal, lw * alpha, 3.0f);
+    // valve chest above, with the D valve (travel exaggerated x3 for visibility)
+    const float cy0 = y + r + wall, cy1 = cy0 + 0.34f;
+    box(dl, xf, x0 + 0.05f, cy0, x1 - 0.05f, cy1, fluid(pChestSrc, pMax, alpha), lw * alpha);
+    const float vMid = (x0 + x1) * 0.5f - static_cast<float>(c.valve) * 3.0f;
+    section(dl, xf, vMid - 0.2f, cy0, vMid + 0.2f, cy0 + 0.16f, ui::withAlpha(kBrass, alpha), lw * alpha, 3.0f);
+}
+
+void callout(ImDrawList* dl, const Xf& xf, int n, float ax, float ay, float bx, float by, float lw) {
+    const ImVec2 a = xf.P(ax, ay), b = xf.P(bx, by);
+    const float r = std::max(8.0f, ImGui::GetFontSize() * 0.75f);
+    const ImVec2 d(a.x - b.x, a.y - b.y);
+    const float len = std::max(1.0f, std::hypot(d.x, d.y));
+    dl->AddLine(ImVec2(b.x + d.x / len * r, b.y + d.y / len * r), a, kInk, 1.0f);
+    dl->AddCircleFilled(a, 2.2f, kInk, 8);
+    dl->AddCircleFilled(b, r, kPaper, 20);
+    dl->AddCircle(b, r, kInk, 20, lw);
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "%d", n);
+    const float fs = r * 1.15f;
+    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, buf);
+    text(dl, ImVec2(b.x - ts.x * 0.5f, b.y - ts.y * 0.5f), buf, kInk, fs);
+}
 } // namespace
 
+// ---------------------------------------------------------------------------
 void EngineView::reset() {
     parts_.clear();
     haveLast_ = false;
@@ -57,7 +212,6 @@ void EngineView::spawn(Kind k, float x, float y, float vx, float vy, float life,
     parts_.push_back({x, y, vx, vy, 0.0f, life, size, grow, k, shade});
 }
 
-// ---------------------------------------------------------------------------
 void EngineView::spawnFromFlows(const Snapshot& s, float dt) {
     if (!haveLast_ || s.totalDrain < lastDrain_) {
         lastExhaust_ = s.totalExhaust; lastSafety_ = s.totalSafety;
@@ -65,76 +219,66 @@ void EngineView::spawnFromFlows(const Snapshot& s, float dt) {
         haveLast_ = true;
         return;
     }
-    const float wind = -0.5f;
-    // exhaust puffs (only when exhausting to atmosphere)
-    const int nEx = static_cast<int>(static_cast<float>(s.totalExhaust - lastExhaust_) * 140.0f + rnd());
+    const int nEx = static_cast<int>(static_cast<float>(s.totalExhaust - lastExhaust_) * 120.0f + rnd());
     const float jet = static_cast<float>(s.exhaustJetVel);
     for (int i = 0; i < nEx; ++i)
-        spawn(Kind::Steam, exhaustX_ + rnds() * 0.1f, exhaustTop_, wind * 0.15f + rnds() * 0.8f,
-              2.5f + std::min(jet * 0.06f, 12.0f) * (0.7f + 0.6f * rnd()), 2.5f + 1.5f * rnd(), 0.15f, 0.55f + 0.3f * rnd());
-    // chimney smoke
-    accSmoke_ += static_cast<float>(s.burnRate) * dt * 220.0f;
-    const float shade = static_cast<float>(std::clamp(0.42 + 0.3 * (s.airExcess - 1.0), 0.08, 0.75)); // dark only when short of air
+        spawn(Kind::Steam, exhaustX_ + rnds() * 0.08f, exhaustTop_, rnds() * 0.5f,
+              2.0f + std::min(jet * 0.05f, 9.0f) * (0.7f + 0.6f * rnd()), 2.2f + 1.2f * rnd(), 0.15f, 0.45f + 0.25f * rnd());
+    accSmoke_ += static_cast<float>(s.burnRate) * dt * 200.0f;
+    const float shade = static_cast<float>(std::clamp(0.55 + 0.25 * (s.airExcess - 1.0), 0.15, 0.8));
     while (accSmoke_ >= 1.0f) {
         accSmoke_ -= 1.0f;
-        spawn(Kind::Smoke, smokeX_ + rnds() * 0.3f, smokeTop_, wind * 0.2f + rnds() * 0.4f, 1.3f + rnd(),
-              5.0f + 2.0f * rnd(), 0.3f, 0.55f + 0.3f * rnd(), shade);
+        spawn(Kind::Smoke, smokeX_ + rnds() * 0.25f, smokeTop_, -0.3f + rnds() * 0.3f, 1.2f + rnd(), 4.5f + 2.0f * rnd(),
+              0.3f, 0.5f + 0.25f * rnd(), shade);
     }
-    // safety valve
-    const int nSv = static_cast<int>(static_cast<float>(s.totalSafety - lastSafety_) * 220.0f + rnd());
+    const int nSv = static_cast<int>(static_cast<float>(s.totalSafety - lastSafety_) * 200.0f + rnd());
     for (int i = 0; i < nSv; ++i)
-        spawn(Kind::Steam, safetyX_ + rnds() * 0.06f, safetyY_, rnds() * 1.6f, 10.0f + 6.0f * rnd(), 1.6f + rnd(), 0.07f, 0.9f);
-    // whistle
-    const int nWh = static_cast<int>(static_cast<float>(s.totalWhistle - lastWhistle_) * 900.0f + rnd());
+        spawn(Kind::Steam, safetyX_ + rnds() * 0.05f, safetyY_, rnds() * 1.2f, 8.0f + 5.0f * rnd(), 1.5f + rnd(), 0.07f, 0.8f);
+    const int nWh = static_cast<int>(static_cast<float>(s.totalWhistle - lastWhistle_) * 800.0f + rnd());
     for (int i = 0; i < nWh; ++i)
-        spawn(Kind::Steam, whistleX_ + rnds() * 0.04f, whistleY_, 0.5f + 1.5f * rnd(), 4.0f + 3.0f * rnd(), 1.4f + rnd(), 0.05f, 0.7f);
-    // drain cocks
-    const int nDr = static_cast<int>(static_cast<float>(s.totalDrain - lastDrain_) * 500.0f + rnd());
+        spawn(Kind::Steam, whistleX_ + rnds() * 0.04f, whistleY_, 0.3f + rnds() * 0.6f, 3.5f + 3.0f * rnd(), 1.3f + rnd(), 0.05f, 0.6f);
+    const int nDr = static_cast<int>(static_cast<float>(s.totalDrain - lastDrain_) * 450.0f + rnd());
     for (int i = 0; i < nDr; ++i) {
         const bool front = rnd() < 0.5f;
-        spawn(Kind::Steam, front ? drainFrontX_ : drainRearX_, drainY_, (front ? 1.0f : -1.0f) * (3.0f + 4.0f * rnd()),
-              -0.5f + rnd() * 0.8f, 1.1f + 0.6f * rnd(), 0.05f, 0.75f);
+        spawn(Kind::Steam, front ? drainFrontX_ : drainRearX_, drainY_, (front ? 1.0f : -1.0f) * (2.5f + 3.0f * rnd()),
+              -0.4f + rnd() * 0.6f, 1.0f + 0.5f * rnd(), 0.05f, 0.6f);
     }
-    // fire
-    accFlame_ = std::min(accFlame_ + static_cast<float>(s.heatRelease / 1.0e6) * dt * 45.0f, 30.0f);
-    const float bedTop = fireY0_ + std::min(0.3f, static_cast<float>(s.bedMass / 500.0) * 0.8f + 0.04f);
+    accFlame_ = std::min(accFlame_ + static_cast<float>(s.heatRelease / 1.0e6) * dt * 40.0f, 30.0f);
+    const float bedTop = fireY0_ + std::min(0.25f, static_cast<float>(s.bedMass / 500.0) * 0.6f + 0.04f);
     while (accFlame_ >= 1.0f) {
         accFlame_ -= 1.0f;
-        spawn(Kind::Flame, fireX0_ + rnd() * (fireX1_ - fireX0_), bedTop, 0.6f + rnd() * 0.8f, 0.3f + 0.6f * rnd(),
-              0.4f + 0.4f * rnd(), 0.10f + 0.10f * rnd(), -0.1f, 0.85f + 0.25f * rnd());
+        spawn(Kind::Flame, fireX0_ + rnd() * (fireX1_ - fireX0_), bedTop, 0.6f + rnd() * 0.8f, 0.2f + 0.4f * rnd(),
+              0.4f + 0.4f * rnd(), 0.08f + 0.08f * rnd(), -0.08f, 0.85f + 0.25f * rnd());
     }
-    // boiling
-    accBubble_ = std::min(accBubble_ + static_cast<float>(std::max(0.0, s.steamGen) * 35.0 + (s.heatToWater > 1e5 ? 4.0 : 0.0)) * dt, 40.0f);
+    accBubble_ = std::min(accBubble_ + static_cast<float>(std::max(0.0, s.steamGen) * 30.0 + (s.heatToWater > 1e5 ? 3.0 : 0.0)) * dt, 40.0f);
     while (accBubble_ >= 1.0f) {
         accBubble_ -= 1.0f;
-        spawn(Kind::Bubble, heatX0_ + rnd() * (heatX1_ - heatX0_), heatY0_ + rnd() * (heatY1_ - heatY0_),
-              rnds() * 0.05f, 0.45f + 0.45f * rnd(), 3.0f, 0.025f + 0.03f * rnd(), 0.004f);
+        spawn(Kind::Bubble, heatX0_ + rnd() * (heatX1_ - heatX0_), heatY0_ + rnd() * (heatY1_ - heatY0_), rnds() * 0.04f,
+              0.4f + 0.4f * rnd(), 3.0f, 0.025f + 0.025f * rnd(), 0.004f);
     }
     lastExhaust_ = s.totalExhaust; lastSafety_ = s.totalSafety;
     lastWhistle_ = s.totalWhistle; lastDrain_ = s.totalDrain;
 }
 
-void EngineView::updateParticles(float dt, float windX) {
+void EngineView::updateParticles(float dt) {
+    const float wind = -0.4f;
     for (auto& p : parts_) {
         p.age += dt;
         switch (p.kind) {
             case Kind::Steam:
             case Kind::Smoke:
-                p.vx = windX + (p.vx - windX) * std::exp(-0.9f * dt);
-                p.vy = p.vy * std::exp(-1.4f * dt) + 0.9f * dt;
+                p.vx = wind + (p.vx - wind) * std::exp(-0.9f * dt);
+                p.vy = p.vy * std::exp(-1.4f * dt) + 0.8f * dt;
                 p.size += p.grow * dt;
                 break;
             case Kind::Flame:
-                p.vy += 0.8f * dt;
+                p.vy += 0.6f * dt;
                 p.size = std::max(0.02f, p.size + p.grow * dt);
                 break;
             case Kind::Bubble:
                 p.vx += 0.3f * std::sin(p.age * 20.0f + p.shade * 10.0f) * dt;
                 p.size += p.grow * dt;
                 if (p.y >= waterTop_ - 0.01f || p.y < waterY0_ || p.x < waterX0_ || p.x > waterX1_) p.age = p.life;
-                break;
-            case Kind::Spark:
-                p.vy -= 9.81f * dt;
                 break;
         }
         p.x += p.vx * dt;
@@ -151,80 +295,28 @@ void EngineView::drawParticles(ImDrawList* dl, const Xf& xf, Kind which, const S
         const float r = std::max(1.0f, xf.L(p.size));
         switch (p.kind) {
             case Kind::Steam: {
-                const float a = 0.55f * std::pow(1.0f - t, 1.6f) * std::min(1.0f, p.age * 8.0f);
-                dl->AddCircleFilled(c, r, col(245, 245, 248, static_cast<int>(a * 255)), 14);
+                const float a = std::pow(1.0f - t, 1.5f) * std::min(1.0f, p.age * 8.0f);
+                dl->AddCircleFilled(c, r, IM_COL32(252, 250, 246, static_cast<int>(200 * a)), 16);
+                dl->AddCircle(c, r, IM_COL32(43, 38, 32, static_cast<int>(45 * a)), 16, 1.0f);
                 break;
             }
             case Kind::Smoke: {
-                const int g = static_cast<int>(p.shade * 255);
-                dl->AddCircleFilled(c, r, col(g, g, g + 5, static_cast<int>(0.45f * std::pow(1.0f - t, 1.3f) * 255)), 14);
+                const int g = static_cast<int>(p.shade * 200);
+                const float a = 0.5f * std::pow(1.0f - t, 1.3f);
+                dl->AddCircleFilled(c, r, IM_COL32(g, g - 5, g - 12, static_cast<int>(255 * a)), 16);
                 break;
             }
             case Kind::Flame: {
-                const ImVec4 bb = blackbody(s.gasTemp * p.shade * (1.0 - 0.35 * t));
-                dl->AddCircleFilled(c, r * 1.6f, fromVec(bb, 0.18f * (1.0f - t)), 12);
-                dl->AddCircleFilled(c, r, fromVec(bb, 0.75f * (1.0f - t)), 12);
+                const ImVec4 bb = blackbody(s.gasTemp * p.shade * (1.0 - 0.3 * t));
+                dl->AddCircleFilled(c, r * 1.5f, fromVec(bb, 0.2f * (1.0f - t)), 12);
+                dl->AddCircleFilled(c, r, fromVec(bb, 0.8f * (1.0f - t)), 12);
                 break;
             }
             case Kind::Bubble:
-                dl->AddCircle(c, r, col(220, 240, 255, 200), 10, 1.2f);
-                break;
-            case Kind::Spark:
-                dl->AddCircleFilled(c, 1.8f, col(255, 170, 60, static_cast<int>(255 * (1.0f - t))));
+                dl->AddCircle(c, r, IM_COL32(245, 250, 255, 220), 10, 1.0f);
                 break;
         }
     }
-}
-
-void EngineView::drawWheel(ImDrawList* dl, const Xf& xf, float cx, float cy, float r, float angle, int spokes, ImU32 c) {
-    const ImVec2 cc = xf.P(cx, cy);
-    const float R = xf.L(r);
-    dl->AddCircleFilled(cc, R, col(25, 25, 28), 48);
-    dl->AddCircle(cc, R - 1.5f, c, 48, std::max(2.0f, R * 0.10f));
-    for (int i = 0; i < spokes; ++i) {
-        const float a = angle + kPiF * 2.0f * i / spokes;
-        dl->AddLine(cc, ImVec2(cc.x + std::cos(a) * R * 0.9f, cc.y - std::sin(a) * R * 0.9f), c, std::max(1.0f, R * 0.05f));
-    }
-    dl->AddCircleFilled(cc, R * 0.15f, c, 20);
-}
-
-void EngineView::drawPipe(ImDrawList* dl, const Xf& xf, const ImVec2* pts, int n, ImU32 c, float width, float flow) {
-    for (int i = 1; i < n; ++i) dl->AddLine(xf.P(pts[i - 1].x, pts[i - 1].y), xf.P(pts[i].x, pts[i].y), c, xf.L(width));
-    if (flow <= 0.0f) return;
-    for (int i = 1; i < n; ++i) {
-        const ImVec2 a = pts[i - 1], b = pts[i];
-        const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-        if (len < 1e-3f) continue;
-        for (float d = std::fmod(flowAnim_ * (0.6f + flow), 0.35f); d < len; d += 0.35f) {
-            const float t = d / len;
-            dl->AddCircleFilled(xf.P(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), xf.L(width * 0.35f), col(235, 245, 255, 170));
-        }
-    }
-}
-
-void EngineView::drawMeter(ImDrawList* dl, ImVec2 c, float r, float frac, const char* lbl, ImU32 face) {
-    dl->AddCircleFilled(c, r, face, 24);
-    dl->AddCircle(c, r, col(40, 40, 40), 24, 1.5f);
-    const float a = kPiF * (1.25f - 1.5f * std::clamp(frac, 0.0f, 1.1f));
-    dl->AddLine(c, ImVec2(c.x + std::cos(a) * r * 0.85f, c.y - std::sin(a) * r * 0.85f), col(200, 30, 30), 1.6f);
-    const ImVec2 ts = ImGui::CalcTextSize(lbl);
-    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y + r * 0.2f), col(30, 30, 30), lbl);
-}
-
-void EngineView::drawCylinder(ImDrawList* dl, const Xf& xf, const Snapshot& s, int idx, float x0, float x1, float y,
-                              float r, float xPiston, double pMax, float alpha) {
-    const CylinderSnap& c = s.cyl[idx];
-    rectM(dl, xf.P(x0 - 0.08f, y - r - 0.07f), xf.P(x1 + 0.08f, y + r + 0.07f), col(40, 40, 46, static_cast<int>(255 * alpha)));
-    rectM(dl, xf.P(x0, y - r), xf.P(xPiston - 0.06f, y + r), pressureColor(c.pCrank, pMax, alpha));
-    rectM(dl, xf.P(xPiston + 0.06f, y - r), xf.P(x1, y + r), pressureColor(c.pHead, pMax, alpha));
-    rectM(dl, xf.P(xPiston - 0.06f, y - r), xf.P(xPiston + 0.06f, y + r), col(150, 150, 160, static_cast<int>(255 * alpha)));
-    // valve chest + D valve (travel exaggerated x3)
-    const float chY0 = y + r + 0.07f, chY1 = chY0 + 0.34f;
-    const double pChestSrc = (s.layout == Layout::TandemCompound && idx == 1) ? s.pReceiver : s.pChest;
-    rectM(dl, xf.P(x0 + 0.05f, chY0), xf.P(x1 - 0.05f, chY1), pressureColor(pChestSrc, pMax, alpha), col(40, 40, 46), 1.5f);
-    const float vMid = (x0 + x1) * 0.5f - static_cast<float>(c.valve) * 3.0f;
-    rectM(dl, xf.P(vMid - 0.2f, chY0), xf.P(vMid + 0.2f, chY0 + 0.17f), col(190, 150, 70, static_cast<int>(255 * alpha)),
-          col(90, 70, 30), 1.2f);
 }
 
 // ---------------------------------------------------------------------------
@@ -236,387 +328,563 @@ void EngineView::draw(const Snapshot& s, const EngineConfig& cfg, ImVec2 size, f
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    const float x0 = -1.5f, x1 = 27.2f, y0 = -2.5f, y1 = 9.8f;
+    // drawing sheet extents in metres
+    const float x0 = -2.2f, x1 = 27.8f, y0 = -3.2f, y1 = 11.2f;
     const float sc = std::min(size.x / (x1 - x0), size.y / (y1 - y0));
     Xf xf;
     xf.s = sc;
     const float usedW = (x1 - x0) * sc, usedH = (y1 - y0) * sc;
     xf.origin = ImVec2(p0.x + (size.x - usedW) * 0.5f - x0 * sc, p0.y + (size.y - usedH) * 0.5f + y1 * sc);
+    lw_ = std::clamp(sc * 0.05f, 1.0f, 2.2f);
 
     dl->PushClipRect(p0, p1, true);
-    dl->AddRectFilledMultiColor(p0, p1, col(120, 150, 185), col(120, 150, 185), col(195, 205, 210), col(195, 205, 210));
+    dl->AddRectFilled(p0, p1, kPaperDark);
+    // sheet with a double border
+    const ImVec2 s0 = xf.P(x0 + 0.1f, y1 - 0.1f), s1 = xf.P(x1 - 0.1f, y0 + 0.1f);
+    dl->AddRectFilled(s0, s1, kPaper);
+    dl->AddRect(s0, s1, kInk, 0, 0, lw_ * 1.5f);
+    dl->AddRect(ImVec2(s0.x + 4, s0.y + 4), ImVec2(s1.x - 4, s1.y - 4), kInk, 0, 0, 1.0f);
+    dl->PushClipRect(ImVec2(s0.x + 5, s0.y + 5), ImVec2(s1.x - 5, s1.y - 5), true);
+
+    callouts_.clear();
     drawPlant(dl, xf, s, cfg);
     spawnFromFlows(s, dt);
-    updateParticles(dt, -0.5f);
+    updateParticles(dt);
     drawParticles(dl, xf, Kind::Smoke, s);
     drawParticles(dl, xf, Kind::Steam, s);
-
-    if (showInset) {
-        const float iw = std::min(320.0f, size.x * 0.3f), ih = 112.0f;
-        for (int i = 0; i < s.nCyl; ++i)
-            drawCylinderInset(dl, ImVec2(p0.x + 8, p0.y + 8 + i * (ih + 6)), ImVec2(iw, ih), s, cfg, i);
+    if (showLabels) {
+        for (const auto& c : callouts_) callout(dl, xf, c.n, c.ax, c.ay, c.bx, c.by, lw_);
+        drawKey(dl, xf, s, cfg);
     }
+    drawTitleBlock(dl, xf, s, cfg);
+    if (showInset) {
+        // detail views in the free upper-right corner of the sheet
+        const ImVec2 d0 = xf.P(21.8f, 10.9f), d1 = xf.P(27.5f, 4.9f);
+        const float gap = 6.0f;
+        const float h = std::min((d1.y - d0.y - gap) * 0.5f, (d1.y - d0.y - gap * (s.nCyl - 1)) / std::max(1, s.nCyl));
+        for (int i = 0; i < s.nCyl; ++i)
+            drawCylinderDetail(dl, ImVec2(d0.x, d0.y + i * (h + gap)), ImVec2(d1.x - d0.x, h), s, cfg, i);
+    }
+    dl->PopClipRect();
     dl->PopClipRect();
     ImGui::Dummy(size);
 }
 
 // ---------------------------------------------------------------------------
 void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg) {
+    const float lw = lw_, thin = std::max(1.0f, lw * 0.6f);
     const double pMax = s.safetySetAbs * 1.05;
     const bool compound = s.layout == Layout::TandemCompound;
-    condensing_ = s.condensing;
 
-    // ---- boiler geometry & anchors ----
-    const float bcY = 1.9f, bR = static_cast<float>(cfg.boiler.barrelRadius);
-    const float bx0 = 0.5f, bx1 = 8.5f;
+    // ===== ground, foundations and pits ======================================
+    const float groundY = 0.0f;
+    const float pitFwX0 = 11.6f, pitFwX1 = 16.4f, pitFwY = -1.35f;
+    const float pitCdX0 = 16.4f, pitCdX1 = 21.0f, pitCdY = -2.9f;
+    // earth (hatched) with the pits cut out
+    {
+        const ImVec2 a = xf.P(-2.1f, groundY), b = xf.P(27.7f, -3.1f);
+        dl->AddRectFilled(mn(a, b), mx(a, b), IM_COL32(222, 210, 186, 255));
+        hatch(dl, a, b, 9.0f, IM_COL32(43, 38, 32, 45));
+        box(dl, xf, pitFwX0, groundY, pitFwX1, pitFwY, kPaper, 0);
+        if (s.condensing) box(dl, xf, pitCdX0, groundY, pitCdX1, pitCdY, kPaper, 0);
+        // pit linings
+        section(dl, xf, pitFwX0 - 0.2f, groundY, pitFwX0, pitFwY - 0.2f, kConcrete, thin, 5.0f);
+        section(dl, xf, pitFwX0 - 0.2f, pitFwY - 0.2f, pitFwX1, pitFwY, kConcrete, thin, 5.0f);
+        if (s.condensing) {
+            section(dl, xf, pitCdX0, pitCdY - 0.2f, pitCdX1 + 0.2f, pitCdY, kConcrete, thin, 5.0f);
+            section(dl, xf, pitCdX1, groundY, pitCdX1 + 0.2f, pitCdY - 0.2f, kConcrete, thin, 5.0f);
+        } else {
+            section(dl, xf, pitFwX1, groundY, pitFwX1 + 0.2f, pitFwY - 0.2f, kConcrete, thin, 5.0f);
+        }
+        dl->AddLine(xf.P(-2.1f, groundY), xf.P(pitFwX0 - 0.2f, groundY), kInk, lw * 1.4f);
+        dl->AddLine(xf.P(s.condensing ? pitCdX1 + 0.2f : pitFwX1 + 0.2f, groundY), xf.P(27.7f, groundY), kInk, lw * 1.4f);
+    }
+
+    // ===== engine house (section through walls and roof) =====================
+    const float wallL = 11.0f, wallR = 21.3f, eaves = 6.6f, apex = 7.9f;
+    brick(dl, xf, wallL - 0.35f, groundY, wallL, eaves, thin);
+    brick(dl, xf, wallR, groundY, wallR + 0.35f, eaves, thin);
+    section(dl, xf, wallL - 0.5f, eaves, wallR + 0.5f, eaves + 0.18f, IM_COL32(170, 140, 100, 255), thin, 5.0f); // tie beam
+    dl->AddLine(xf.P(wallL - 0.7f, eaves + 0.18f), xf.P((wallL + wallR) * 0.5f, apex), kInk, lw);
+    dl->AddLine(xf.P(wallR + 0.7f, eaves + 0.18f), xf.P((wallL + wallR) * 0.5f, apex), kInk, lw);
+    for (int i = 1; i < 6; ++i) { // roof truss struts
+        const float x = wallL + (wallR - wallL) * i / 6.0f;
+        const float yTop = eaves + 0.18f + (apex - eaves - 0.18f) * (1.0f - std::abs(x - (wallL + wallR) * 0.5f) / ((wallR - wallL) * 0.5f + 0.7f));
+        dl->AddLine(xf.P(x, eaves + 0.18f), xf.P(x, yTop), kInkSoft, 1.0f);
+    }
+
+    // ===== boiler house ======================================================
+    const float bcY = 2.0f, bR = static_cast<float>(cfg.boiler.barrelRadius);
+    const float bx0 = 0.5f, bx1 = 8.5f, shell = 0.07f;
     const float crownY = (bcY - bR) + static_cast<float>(cfg.boiler.crownSheetLevel) * 2.0f * bR;
     const float flueR = 0.42f, flueY = crownY - flueR;
     const float waterY = (bcY - bR) + static_cast<float>(s.levelApparent) * 2.0f * bR;
-    smokeX_ = 9.8f; smokeTop_ = 9.6f;
-    safetyX_ = 3.0f; safetyY_ = bcY + bR + 0.4f;
-    whistleX_ = 5.2f; whistleY_ = bcY + bR + 0.55f;
-    fireX0_ = 0.65f; fireX1_ = 2.6f; fireY0_ = flueY - flueR + 0.1f; fireY1_ = crownY;
+    smokeX_ = 9.7f; smokeTop_ = 9.9f;
+    safetyX_ = 3.0f; safetyY_ = bcY + bR + 0.45f;
+    whistleX_ = 5.0f; whistleY_ = bcY + bR + 0.6f;
+    fireX0_ = 0.7f; fireX1_ = 2.6f; fireY0_ = flueY - flueR + 0.08f; fireY1_ = crownY - 0.02f;
     waterX0_ = bx0; waterX1_ = bx1; waterY0_ = bcY - bR; waterTop_ = waterY;
-    heatX0_ = 0.6f; heatX1_ = 6.0f; heatY0_ = crownY - 0.05f; heatY1_ = crownY + 0.15f;
+    heatX0_ = 0.7f; heatX1_ = 6.5f; heatY0_ = crownY; heatY1_ = crownY + 0.15f;
 
-    // ---- ground, pits, engine house ----
-    const ImVec2 g0 = xf.P(-3.0f, 0.0f);
-    dl->AddRectFilled(ImVec2(g0.x - 2000, g0.y), ImVec2(g0.x + 4000, g0.y + 2000), col(95, 85, 72));
-    rectM(dl, xf.P(9.9f, 0.0f), xf.P(16.1f, -2.1f), col(55, 50, 45));
-    if (s.condensing) rectM(dl, xf.P(16.6f, 0.0f), xf.P(21.6f, -2.3f), col(55, 50, 45));
-    rectM(dl, xf.P(11.0f, 0.0f), xf.P(21.0f, 6.2f), col(150, 110, 90, 55), col(120, 80, 60, 200), 2.0f);
-    dl->AddTriangleFilled(xf.P(10.6f, 6.2f), xf.P(21.4f, 6.2f), xf.P(16.0f, 7.3f), col(90, 70, 70, 150));
-
-    // ---- brick setting, chimney, flue gas passage ----
-    rectM(dl, xf.P(0.2f, 0.0f), xf.P(8.8f, bcY + 0.2f), col(140, 70, 50), col(90, 45, 35), 2.0f);
-    rectM(dl, xf.P(9.3f, 0.0f), xf.P(10.3f, smokeTop_), col(150, 75, 55), col(90, 45, 35), 2.0f);
-    for (float y = 0.3f; y < smokeTop_; y += 0.3f) dl->AddLine(xf.P(9.3f, y), xf.P(10.3f, y), col(110, 55, 40), 1.0f);
-    rectM(dl, xf.P(8.5f, 0.2f), xf.P(9.3f, 1.5f), fromVec(blackbody(s.stackTemp + 250.0), 0.75f));
+    // brick setting with the side flues, downtake and chimney
+    brick(dl, xf, 0.15f, groundY, 8.85f, bcY - 0.1f, thin);
+    const ImVec4 gasHot = blackbody(s.gasTemp), gasCool = blackbody(s.stackTemp + 280.0);
+    box(dl, xf, 0.5f, 0.25f, 8.5f, 0.75f, fromVec(gasCool, 0.75f), thin);            // bottom flue (return gases)
+    box(dl, xf, 8.85f, groundY + 0.25f, 9.25f, 3.2f, fromVec(gasCool, 0.85f), thin);  // downtake
+    brick(dl, xf, 9.25f, groundY, 10.15f, smokeTop_ - 0.2f, thin);                    // chimney stack
+    section(dl, xf, 9.15f, smokeTop_ - 0.2f, 10.25f, smokeTop_, kConcrete, thin, 4.0f); // cap
     if (cfg.firebox.superheater.enabled) {
-        // superheater coil in the downtake, glowing with the steam temperature
-        const ImU32 shc = fromVec(blackbody(s.steamTemp + 350.0), 1.0f);
-        ImVec2 prev = xf.P(8.6f, 0.3f);
-        for (int i = 1; i <= 10; ++i) {
-            const ImVec2 pt = xf.P(i % 2 ? 9.2f : 8.6f, 0.3f + i * 0.11f);
-            dl->AddLine(prev, pt, shc, xf.L(0.05f));
-            prev = pt;
+        // superheater elements hung in the downtake
+        const ImU32 shc = fromVec(blackbody(s.steamTemp + 380.0), 1.0f);
+        for (int i = 0; i < 6; ++i) {
+            const float y = 0.55f + i * 0.38f;
+            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), kInk, xf.L(0.07f) + 2.0f);
+            dl->AddLine(xf.P(8.92f, y), xf.P(9.18f, y), shc, xf.L(0.07f));
         }
     }
 
-    // ---- boiler shell, water, flue, fire ----
-    const ImU32 steamCol = pressureColor(s.pBoiler, pMax, 0.45f);
-    dl->AddRectFilled(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), steamCol, xf.L(0.3f));
-    rectM(dl, xf.P(bx0, bcY - bR), xf.P(bx1, std::min(bcY + bR, waterY)), col(40, 95, 175, 235));
+    // boiler shell (sectioned plate), steam space, water, furnace flue
+    box(dl, xf, bx0, bcY - bR, bx1, bcY + bR, fluid(s.pBoiler, pMax, 0.85f), 0, kInk, xf.L(0.25f));
     {
-        const float amp = 0.012f + 0.02f * static_cast<float>(std::min(1.0, std::max(0.0, s.steamGen)));
-        ImVec2 prev = xf.P(bx0, waterY);
-        for (float x = bx0; x <= bx1; x += 0.15f) {
-            const ImVec2 pt = xf.P(x, waterY + amp * std::sin(x * 5.0f + time_ * 5.0f));
-            dl->AddLine(prev, pt, col(170, 210, 255, 220), 1.5f);
+        const ImVec2 a = xf.P(bx0 + shell, bcY - bR + shell), b = xf.P(bx1 - shell, std::min(waterY, bcY + bR - shell));
+        dl->AddRectFilled(mn(a, b), mx(a, b), kWater);
+        // gently moving water line
+        const float amp = 0.01f + 0.018f * static_cast<float>(std::min(1.0, std::max(0.0, s.steamGen)));
+        ImVec2 prev = xf.P(bx0 + shell, waterY);
+        for (float x = bx0 + shell; x <= bx1 - shell; x += 0.12f) {
+            const ImVec2 pt = xf.P(x, waterY + amp * std::sin(x * 5.0f + time_ * 4.0f));
+            dl->AddLine(prev, pt, IM_COL32(60, 95, 140, 255), 1.2f);
             prev = pt;
         }
     }
-    const ImVec4 bb = blackbody(s.gasTemp);
-    dl->AddRectFilledMultiColor(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR), fromVec(bb, 0.95f),
-                                fromVec(blackbody(s.stackTemp + 300.0), 0.8f), fromVec(blackbody(s.stackTemp + 300.0), 0.8f),
-                                fromVec(bb, 0.95f));
-    rectM(dl, xf.P(fireX0_, fireY0_), xf.P(fireX1_, fireY1_), col(20, 10, 8, 170));
-    const float bedH = std::min(0.3f, static_cast<float>(s.bedMass / 500.0) * 0.8f + 0.04f);
-    dl->AddRectFilledMultiColor(xf.P(fireX0_, fireY0_ + bedH), xf.P(fireX1_, fireY0_), fromVec(bb, 0.95f), fromVec(bb, 0.95f),
-                                col(40, 15, 5), col(40, 15, 5));
-    dl->PushClipRect(xf.P(fireX0_, fireY1_), xf.P(bx1, fireY0_), true);
-    drawParticles(dl, xf, Kind::Flame, s);
-    dl->PopClipRect();
-    dl->AddRect(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR), col(30, 30, 30), 0, 0, 2.0f);
-    dl->PushClipRect(xf.P(bx0, waterY), xf.P(bx1, bcY - bR), true);
+    // furnace tube: fire grate at the front, hot gases along it
+    {
+        const ImVec2 a = xf.P(bx0, flueY + flueR), b = xf.P(bx1, flueY - flueR);
+        dl->AddRectFilledMultiColor(mn(a, b), mx(a, b), fromVec(gasHot, 0.9f), fromVec(gasCool, 0.85f), fromVec(gasCool, 0.85f), fromVec(gasHot, 0.9f));
+        section(dl, xf, bx0, flueY + flueR, bx1, flueY + flueR + shell, kMetal, thin, 3.0f);
+        section(dl, xf, bx0, flueY - flueR - shell, bx1, flueY - flueR, kMetal, thin, 3.0f);
+        // fire bed and grate bars
+        const float bedH = std::min(0.25f, static_cast<float>(s.bedMass / 500.0) * 0.6f + 0.04f);
+        const ImVec2 f0 = xf.P(fireX0_, fireY0_ + bedH), f1 = xf.P(fireX1_, fireY0_);
+        dl->AddRectFilledMultiColor(mn(f0, f1), mx(f0, f1), fromVec(gasHot, 1.0f), fromVec(gasHot, 1.0f), IM_COL32(60, 25, 10, 255), IM_COL32(60, 25, 10, 255));
+        for (float x = fireX0_; x <= fireX1_; x += 0.12f) dl->AddLine(xf.P(x, fireY0_ - 0.06f), xf.P(x, fireY0_), kInk, 1.0f);
+        section(dl, xf, fireX1_, fireY0_, fireX1_ + 0.15f, fireY0_ + 0.35f, kBrick, thin, 4.0f); // bridge wall
+        dl->PushClipRect(mn(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR)), mx(xf.P(bx0, flueY + flueR), xf.P(bx1, flueY - flueR)), true);
+        drawParticles(dl, xf, Kind::Flame, s);
+        dl->PopClipRect();
+    }
+    dl->PushClipRect(mn(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), mx(xf.P(bx0, waterY), xf.P(bx1, bcY - bR)), true);
     drawParticles(dl, xf, Kind::Bubble, s);
     dl->PopClipRect();
-    dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), col(25, 28, 34), xf.L(0.3f), 0, xf.L(0.05f));
-    rectM(dl, xf.P(safetyX_ - 0.1f, bcY + bR), xf.P(safetyX_ + 0.1f, safetyY_), s.safetyOpen ? col(255, 200, 80) : col(170, 140, 70));
-    rectM(dl, xf.P(whistleX_ - 0.07f, bcY + bR), xf.P(whistleX_ + 0.07f, whistleY_), s.controls.whistle > 0.01f ? col(255, 220, 120) : col(180, 150, 70));
+    // shell plate outline (double line = sectioned plate)
+    dl->AddRect(xf.P(bx0, bcY + bR), xf.P(bx1, bcY - bR), kInk, xf.L(0.25f), 0, lw * 1.3f);
+    dl->AddRect(xf.P(bx0 + shell, bcY + bR - shell), xf.P(bx1 - shell, bcY - bR + shell), kInkSoft, xf.L(0.22f), 0, 1.0f);
+    // mountings: dome, safety valve, whistle, gauge glass
+    section(dl, xf, 6.2f, bcY + bR - 0.02f, 6.8f, bcY + bR + 0.35f, kMetal, thin, 4.0f);
+    box(dl, xf, safetyX_ - 0.09f, bcY + bR, safetyX_ + 0.09f, safetyY_, s.safetyOpen ? IM_COL32(240, 190, 90, 255) : kBrass, thin);
+    box(dl, xf, whistleX_ - 0.06f, bcY + bR, whistleX_ + 0.06f, whistleY_, s.controls.whistle > 0.01f ? IM_COL32(240, 200, 110, 255) : kBrass, thin);
+    box(dl, xf, 0.3f, bcY - 0.45f, 0.42f, bcY + 0.45f, IM_COL32(235, 240, 245, 255), thin);
+    {
+        const float gl = std::clamp(waterY, bcY - 0.45f, bcY + 0.45f);
+        box(dl, xf, 0.3f, bcY - 0.45f, 0.42f, gl, kWater, thin);
+    }
 
-    // ---- feedwater: (hotwell or tank) -> pump -> feed heater -> boiler ----
+    // ===== feedwater: pump -> feed heater -> boiler ==========================
     const float feedFlow = static_cast<float>(s.injectorFeed);
-    const ImU32 feedCol = feedFlow > 0 ? lerpColorFeed(s.feedTemp) : col(70, 75, 85);
+    const ImU32 feedCol = feedColor(s.feedTemp);
+    // pump (circle) with motor block
+    dl->AddCircleFilled(xf.P(-1.55f, 0.45f), xf.L(0.28f), kMetal, 24);
+    dl->AddCircle(xf.P(-1.55f, 0.45f), xf.L(0.28f), kInk, 24, lw);
+    dl->AddCircleFilled(xf.P(-1.55f, 0.45f), xf.L(0.08f), kInk, 12);
+    section(dl, xf, -1.95f, groundY, -1.15f, 0.12f, kConcrete, thin, 4.0f);
+    {
+        const ImVec2 fp[] = {{-1.55f, 0.73f}, {-1.55f, 1.0f}, {-0.95f, 1.0f}};
+        pipe(dl, xf, fp, 3, kWater, 0.08f, feedFlow, flowAnim_, thin);
+    }
     if (cfg.feedHeater.enabled) {
-        rectM(dl, xf.P(-1.1f, 0.2f), xf.P(-0.4f, 2.3f), lerpColorFeed(s.feedTemp), col(40, 40, 46), 1.5f, xf.L(0.15f));
-        const ImVec2 exh[] = {{-0.75f, 2.3f}, {-0.75f, 3.0f}};
-        drawPipe(dl, xf, exh, 2, pressureColor(s.pExhaust, 2.5e5), 0.06f, 0.0f);
-        if (showLabels) label(dl, xf.P(-1.4f, 2.75f), "Feed heater");
+        box(dl, xf, -0.95f, 0.5f, -0.35f, 3.0f, feedCol, lw, kInk, xf.L(0.18f));
+        dl->AddLine(xf.P(-0.65f, 0.65f), xf.P(-0.65f, 2.85f), kInkSoft, 1.0f);
+        const ImVec2 ex[] = {{-0.65f, 3.0f}, {-0.65f, 3.5f}};
+        pipe(dl, xf, ex, 2, fluid(s.pExhaust, 2.5e5), 0.07f, 0.0f, flowAnim_, thin);
+        const ImVec2 fp[] = {{-0.35f, 2.75f}, {0.1f, 2.75f}, {0.1f, 2.2f}, {bx0 + 0.05f, 2.2f}};
+        pipe(dl, xf, fp, 4, feedCol, 0.08f, feedFlow, flowAnim_, thin);
+        callouts_.push_back({9, -0.65f, 2.0f, -0.65f, 4.4f});
+    } else {
+        const ImVec2 fp[] = {{-0.95f, 1.0f}, {0.1f, 1.0f}, {0.1f, 2.2f}, {bx0 + 0.05f, 2.2f}};
+        pipe(dl, xf, fp, 4, feedCol, 0.08f, feedFlow, flowAnim_, thin);
     }
-    {
-        const ImVec2 feed[] = {{-0.75f, 0.1f}, {-0.75f, 1.6f}, {0.0f, 1.6f}, {0.0f, 2.1f}, {0.9f, 2.1f}};
-        drawPipe(dl, xf, feed, 5, feedCol, 0.07f, feedFlow);
+    valveSymbol(dl, xf, -0.2f + (cfg.feedHeater.enabled ? 0.3f : 0.0f), cfg.feedHeater.enabled ? 2.75f : 1.0f, 0.12f, false,
+                feedFlow > 0 ? kWater : kPaperDark, thin);
+
+    // ===== steam main: boiler -> (superheater) -> stop valve -> engine ========
+    const float mainY = 4.7f;
+    const float flowAmt = static_cast<float>(std::clamp(s.regulatorFlow / 0.5, 0.0, 1.0));
+    const ImU32 boilerSteam = fluid(s.pBoiler, pMax);
+    const float valveX = 12.3f;
+    if (cfg.firebox.superheater.enabled) {
+        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, 3.6f}, {8.95f, 3.6f}, {8.95f, 3.25f}};
+        pipe(dl, xf, a, 4, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
+        const ImU32 sh = lerpColor(boilerSteam, IM_COL32(222, 140, 90, 255), static_cast<float>(std::min(1.0, s.superheat / 150.0)));
+        const ImVec2 b[] = {{9.18f, 3.25f}, {9.18f, 3.45f}, {10.6f, 3.45f}, {10.6f, mainY}, {valveX, mainY}};
+        pipe(dl, xf, b, 5, sh, 0.13f, flowAmt, flowAnim_, thin);
+        callouts_.push_back({3, 9.05f, 1.8f, 7.9f, -1.0f});
+    } else {
+        const ImVec2 a[] = {{6.5f, bcY + bR + 0.35f}, {6.5f, mainY}, {valveX, mainY}};
+        pipe(dl, xf, a, 3, boilerSteam, 0.13f, flowAmt, flowAnim_, thin);
     }
 
-    // ---- steam main: boiler -> (superheater) -> stop valve -> engine ----
-    const ImU32 mainCol = pressureColor(s.pChest, pMax);
-    const ImU32 boilerSteam = pressureColor(s.pBoiler, pMax);
-    const float flowAmt = static_cast<float>(std::max(0.0, s.regulatorFlow));
-    {
-        const ImVec2 a[] = {{6.5f, bcY + bR}, {6.5f, 4.4f}, {11.8f, 4.4f}};
-        drawPipe(dl, xf, a, 3, boilerSteam, 0.14f, flowAmt);
-    }
-
-    // ---- engine ----
-    const float crankX = 13.0f, crankY = 1.3f;
+    // ===== engine ============================================================
+    const float crankX = 14.0f, crankY = 1.6f;
     const float rc = static_cast<float>(cfg.hp.stroke * 0.5), Lrod = static_cast<float>(cfg.hp.rodLength);
-    const float a = static_cast<float>(-s.crank);
-    const float pistonRod = 1.5f;
-    const float xCross = sliderX(crankX, rc, Lrod, a);
-    const float cylA0 = crankX + Lrod - rc + pistonRod - 0.11f;     // first cylinder interior
+    const float ang = static_cast<float>(-s.crank);
+    const float pistonRod = 1.4f;
+    const float xCross = sliderX(crankX, rc, Lrod, ang);
+    const float cylA0 = crankX + Lrod - rc + pistonRod - 0.11f;
     const float cylA1 = crankX + Lrod + rc + pistonRod + 0.11f;
     const float rNear = compound ? 0.40f : 0.32f;
+    const float fwR = 2.6f;
     float lastCylEnd = cylA1;
-    // flywheel + belt to the alternator
-    const float fwR = 2.8f;
-    drawWheel(dl, xf, crankX, crankY, fwR, a, 8, col(80, 80, 88));
-    const float pulX = 22.4f, pulY = 1.0f, pulR = 0.38f;
+
+    // engine bed (masonry) and the alternator plinth
+    const float bedX1 = compound ? cylA1 + 0.5f + (cylA1 - cylA0) + 0.3f : cylA1 + 0.5f;
+    section(dl, xf, crankX - 0.6f, groundY, bedX1, 0.95f, kConcrete, thin, 7.0f);
+    // flywheel (in its pit) - also the belt pulley for the alternator
+    wheel(dl, xf, crankX, crankY, fwR, ang, 8, 0.22f, lw);
+    // crank, connecting rod, crosshead and guides
+    const ImVec2 pin = xf.P(crankX + rc * std::cos(ang), crankY + rc * std::sin(ang));
+    dl->AddLine(xf.P(crankX, crankY), pin, kInk, xf.L(0.2f) + 2.0f);
+    dl->AddLine(xf.P(crankX, crankY), pin, kMetal, xf.L(0.2f));
+    const float guide0 = crankX + Lrod - rc - 0.25f;
+    box(dl, xf, guide0, crankY + 0.16f, cylA0 - 0.08f, crankY + 0.22f, kMetal, thin);
+    box(dl, xf, guide0, crankY - 0.22f, cylA0 - 0.08f, crankY - 0.16f, kMetal, thin);
+
+    if (s.layout == Layout::Twin) {
+        // far-side engine drawn faintly behind (cranks at 90 degrees)
+        const float a2 = ang - 0.5f * kPiF;
+        const float xc2 = sliderX(crankX, rc, Lrod, a2);
+        cylinderSection(dl, xf, s.cyl[1], s.pChest, pMax, cylA0, cylA1, crankY + 0.3f, rNear, xc2 + pistonRod, thin, 0.45f);
+    }
+    const float xP1 = xCross + pistonRod;
+    cylinderSection(dl, xf, s.cyl[compound ? 1 : 0], compound ? s.pReceiver : s.pChest, pMax, cylA0, cylA1, crankY, rNear, xP1, lw, 1.0f);
+    drainFrontX_ = cylA1 - 0.05f; drainRearX_ = cylA0 + 0.05f; drainY_ = crankY - rNear - 0.1f;
+    float chestX = (cylA0 + cylA1) * 0.5f, chestTop = crankY + rNear + 0.07f + 0.34f;
+    if (compound) {
+        const float gap = 0.5f;
+        const float hp0 = cylA1 + gap, hp1 = hp0 + (cylA1 - cylA0);
+        const float xP2 = xP1 + (cylA1 - cylA0) + gap;
+        dl->AddLine(xf.P(xP1, crankY), xf.P(xP2, crankY), kInk, xf.L(0.07f) + 2.0f);
+        dl->AddLine(xf.P(xP1, crankY), xf.P(xP2, crankY), kMetal, xf.L(0.07f));
+        cylinderSection(dl, xf, s.cyl[0], s.pChest, pMax, hp0, hp1, crankY, 0.26f, xP2, lw, 1.0f);
+        // receiver from the HP exhaust to the LP valve chest
+        const float recY = crankY + rNear + 0.75f;
+        const ImVec2 rec[] = {{(hp0 + hp1) * 0.5f, crankY - 0.33f}, {(hp0 + hp1) * 0.5f, crankY - 0.6f}, {hp0 - 0.25f, crankY - 0.6f},
+                              {hp0 - 0.25f, recY}, {(cylA0 + cylA1) * 0.5f, recY}, {(cylA0 + cylA1) * 0.5f, crankY + rNear + 0.41f}};
+        pipe(dl, xf, rec, 6, fluid(s.pReceiver, pMax), 0.12f, flowAmt, flowAnim_, thin);
+        lastCylEnd = hp1;
+        chestX = (hp0 + hp1) * 0.5f;
+        chestTop = crankY + 0.26f + 0.07f + 0.34f;
+        callouts_.push_back({6, (hp0 + hp1) * 0.5f, crankY + 0.2f, (hp0 + hp1) * 0.5f, 3.6f});
+        callouts_.push_back({5, (cylA0 + cylA1) * 0.5f, crankY + 0.2f, cylA0 - 0.3f, 3.6f});
+    } else {
+        callouts_.push_back({5, (cylA0 + cylA1) * 0.5f, crankY + 0.2f, (cylA0 + cylA1) * 0.5f, 3.6f});
+    }
+    // piston rod and crosshead, connecting rod on top
+    dl->AddLine(xf.P(xCross, crankY), xf.P(xP1, crankY), kInk, xf.L(0.07f) + 2.0f);
+    dl->AddLine(xf.P(xCross, crankY), xf.P(xP1, crankY), kMetal, xf.L(0.07f));
+    section(dl, xf, xCross - 0.15f, crankY - 0.15f, xCross + 0.15f, crankY + 0.15f, kMetal, lw, 3.0f);
+    dl->AddLine(pin, xf.P(xCross, crankY), kInk, xf.L(0.12f) + 2.0f);
+    dl->AddLine(pin, xf.P(xCross, crankY), kMetal, xf.L(0.12f));
+    dl->AddCircleFilled(pin, xf.L(0.07f), kInk, 12);
+    // steam main down to the (HP) valve chest through the stop valve
     {
-        const ImVec2 belts[2][2] = {{{crankX, crankY + fwR}, {pulX, pulY + pulR}}, {{crankX, crankY - fwR}, {pulX, pulY - pulR}}};
-        for (auto& b : belts) {
-            dl->AddLine(xf.P(b[0].x, b[0].y), xf.P(b[1].x, b[1].y), col(110, 80, 50), xf.L(0.06f));
-            const float len = std::hypot(b[1].x - b[0].x, b[1].y - b[0].y);
-            const float travel = std::fmod(static_cast<float>(s.genAngle) * pulR * 0.15f, 0.6f);
-            for (float d = travel; d < len; d += 0.6f) {
-                const float t = d / len;
-                dl->AddCircleFilled(xf.P(b[0].x + (b[1].x - b[0].x) * t, b[0].y + (b[1].y - b[0].y) * t), 1.6f, col(60, 40, 25));
+        const ImU32 mainCol = fluid(s.pChest, pMax);
+        const ImVec2 m[] = {{valveX, mainY}, {chestX, mainY}, {chestX, chestTop}};
+        pipe(dl, xf, m, 3, mainCol, 0.13f, flowAmt, flowAnim_, thin);
+        valveSymbol(dl, xf, valveX, mainY, 0.2f, false, s.overspeedTrip ? IM_COL32(220, 70, 50, 255) : kBrass, lw);
+        callouts_.push_back({4, valveX - 0.15f, mainY - 0.1f, 11.55f, 3.9f});
+    }
+    callouts_.push_back({7, crankX - fwR * 0.66f, crankY - fwR * 0.66f, 12.2f, -0.75f});
+
+    // Watt governor on its column, linked to the stop valve
+    govSpin_ += static_cast<float>(s.omega * cfg.mech.governorRatio) * ImGui::GetIO().DeltaTime;
+    {
+        const float gx = guide0 + 0.6f, gTop = 3.7f, armL = 0.55f;
+        const float phi = static_cast<float>(s.governorPhi);
+        dl->AddLine(xf.P(gx, 0.95f), xf.P(gx, gTop + 0.2f), kInk, xf.L(0.06f) + 2.0f);
+        dl->AddLine(xf.P(gx, 0.95f), xf.P(gx, gTop + 0.2f), kMetal, xf.L(0.06f));
+        const float sleeveY = gTop - 1.35f * armL * std::cos(phi);
+        for (int side = -1; side <= 1; side += 2) {
+            const float cs = std::cos(govSpin_) * static_cast<float>(side);
+            const ImVec2 ball = xf.P(gx + armL * std::sin(phi) * cs, gTop - armL * std::cos(phi));
+            dl->AddLine(xf.P(gx, gTop), ball, kInk, 1.6f);
+            dl->AddLine(ball, xf.P(gx, sleeveY), kInkSoft, 1.0f);
+            dl->AddCircleFilled(ball, xf.L(0.1f), kBrass, 16);
+            dl->AddCircle(ball, xf.L(0.1f), kInk, 16, thin);
+        }
+        // bell crank to the throttle (dashed linkage)
+        const ImVec2 la = xf.P(gx, sleeveY), lb = xf.P(valveX, mainY - 0.15f);
+        for (float t = 0; t < 1.0f; t += 0.08f) {
+            const float t2 = std::min(1.0f, t + 0.04f);
+            dl->AddLine(ImVec2(la.x + (lb.x - la.x) * t, la.y + (lb.y - la.y) * t), ImVec2(la.x + (lb.x - la.x) * t2, la.y + (lb.y - la.y) * t2), kInkSoft, 1.0f);
+        }
+    }
+
+    // ===== exhaust: through the roof, or down to the condenser ===============
+    const ImU32 exCol = fluid(s.pExhaust, 2.5e5);
+    const float exX = lastCylEnd + 0.4f;
+    const float cylMid = (cylA0 + cylA1) * 0.5f;
+    if (!s.condensing) {
+        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.5f}, {exX, 0.5f}, {exX, apex + 0.6f}};
+        pipe(dl, xf, e, 4, exCol, 0.16f, flowAmt, flowAnim_, thin);
+        exhaustX_ = exX;
+        exhaustTop_ = apex + 0.6f;
+        callouts_.push_back({8, exX, apex + 0.3f, exX + 1.0f, apex + 1.3f});
+    } else {
+        exhaustX_ = exX;
+        exhaustTop_ = -100.0f;
+        const float cx0 = 16.9f, cx1 = 20.4f, cy0 = -2.6f, cy1 = -0.9f;
+        const ImVec2 e[] = {{cylMid, crankY - rNear - 0.07f}, {cylMid, 0.5f}, {(cx0 + cx1) * 0.5f, 0.5f}, {(cx0 + cx1) * 0.5f, cy1}};
+        pipe(dl, xf, e, 4, exCol, 0.18f, flowAmt, flowAnim_, thin);
+        // condenser shell, tube nest, water boxes
+        box(dl, xf, cx0, cy0, cx1, cy1, fluid(s.pCondenser, 2.5e5), lw, kInk, xf.L(0.25f));
+        for (int i = 0; i < 6; ++i) {
+            const float y = cy0 + 0.25f + i * 0.24f;
+            for (float x = cx0 + 0.35f; x < cx1 - 0.3f; x += 0.22f) dl->AddCircle(xf.P(x, y), std::max(1.5f, xf.L(0.05f)), kInkSoft, 8, 1.0f);
+        }
+        section(dl, xf, cx0 - 0.25f, cy0 + 0.1f, cx0, cy1 - 0.1f, kMetal, thin, 4.0f);
+        section(dl, xf, cx1, cy0 + 0.1f, cx1 + 0.25f, cy1 - 0.1f, kMetal, thin, 4.0f);
+        const float cw = static_cast<float>(s.controls.coolingWater);
+        const float warm = static_cast<float>(std::clamp((s.coolingOutT - 288.0) / 20.0, 0.0, 1.0));
+        const ImVec2 cin[] = {{20.95f, cy0 + 0.4f}, {cx1 + 0.25f, cy0 + 0.4f}};
+        pipe(dl, xf, cin, 2, kWater, 0.1f, cw, flowAnim_, thin);
+        const ImVec2 cout[] = {{cx1 + 0.25f, cy1 - 0.4f}, {20.95f, cy1 - 0.4f}, {20.95f, -0.2f}};
+        pipe(dl, xf, cout, 3, lerpColor(kWater, IM_COL32(214, 132, 82, 255), warm), 0.1f, cw, flowAnim_, thin);
+        // air pump, driven off the crank
+        const float pumpY = -1.75f + 0.25f * std::sin(static_cast<float>(s.crank));
+        box(dl, xf, 16.5f, -2.6f, 16.8f, -0.9f, kMetal, lw);
+        section(dl, xf, 16.52f, pumpY - 0.08f, 16.78f, pumpY + 0.08f, kMetal, thin, 3.0f);
+        // condensate back to the feed pump, along the floor of the pit and under the boiler
+        const ImVec2 back[] = {{cx0 + 0.2f, cy0}, {cx0 + 0.2f, -2.95f}, {-1.55f, -2.95f}, {-1.55f, 0.17f}};
+        pipe(dl, xf, back, 4, feedColor(s.hotwellT), 0.06f, static_cast<float>(std::min(1.0, s.condensate / 0.4)), flowAnim_, thin);
+        callouts_.push_back({8, cx0 + 1.0f, cy1, cx0 + 1.0f, -0.35f});
+    }
+
+    // ===== alternator (belt driven) and switchboard ===========================
+    const float pulX = 22.2f, pulY = 1.25f, pulR = 0.42f;
+    {
+        // open belt: tangent lines from the flywheel rim to the pulley
+        const float dx = pulX - crankX, dy = pulY - crankY;
+        const float d = std::hypot(dx, dy), base = std::atan2(dy, dx);
+        const float off = std::acos(std::clamp((fwR - pulR) / d, -1.0f, 1.0f));
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            const float a = base + sgn * off;
+            const ImVec2 p0 = xf.P(crankX + fwR * std::cos(a), crankY + fwR * std::sin(a));
+            const ImVec2 p1 = xf.P(pulX + pulR * std::cos(a), pulY + pulR * std::sin(a));
+            dl->AddLine(p0, p1, kInk, xf.L(0.07f) + 2.0f);
+            dl->AddLine(p0, p1, IM_COL32(150, 110, 70, 255), xf.L(0.07f));
+            // belt lacing marks moving with the belt
+            const float len = std::hypot(p1.x - p0.x, p1.y - p0.y);
+            const float travel = std::fmod(static_cast<float>(s.genAngle) * xf.L(pulR) * 0.5f, 40.0f);
+            for (float q = travel; q < len; q += 40.0f) {
+                const ImVec2 m(p0.x + (p1.x - p0.x) * q / len, p0.y + (p1.y - p0.y) * q / len);
+                dl->AddCircleFilled(m, 1.6f, kInk, 6);
             }
         }
     }
-    // engine bed
-    rectM(dl, xf.P(12.3f, 0.0f), xf.P(compound ? 19.4f : 18.2f, 0.85f), col(110, 100, 90), col(70, 60, 50), 1.5f);
-
-    if (s.layout == Layout::Twin) {
-        // far-side cylinder (90 degrees later), drawn behind and slightly higher
-        const float a2 = a - 0.5f * kPiF;
-        const float xc2 = sliderX(crankX, rc, Lrod, a2);
-        const float xp2 = xc2 + pistonRod;
-        const float yOff = 0.25f;
-        drawCylinder(dl, xf, s, 1, cylA0, cylA1, crankY + yOff, rNear, xp2, pMax, 0.55f);
-        dl->AddLine(xf.P(xc2, crankY + yOff), xf.P(xp2, crankY + yOff), col(140, 140, 150, 150), xf.L(0.06f));
-        const ImVec2 pin2 = xf.P(crankX + rc * std::cos(a2), crankY + rc * std::sin(a2));
-        dl->AddLine(pin2, xf.P(xc2, crankY + yOff), col(140, 140, 150, 150), xf.L(0.09f));
-    }
-
-    const float xP1 = xCross + pistonRod;
-    drawCylinder(dl, xf, s, compound ? 1 : 0, cylA0, cylA1, crankY, rNear, xP1, pMax, 1.0f);   // LP (compound) or the cylinder
-    drainFrontX_ = cylA1 - 0.05f; drainRearX_ = cylA0 + 0.05f; drainY_ = crankY - rNear - 0.05f;
-    if (compound) {
-        // HP cylinder behind the LP on the same piston rod
-        const float gap = 0.45f;
-        const float hp0 = cylA1 + gap, hp1 = hp0 + (cylA1 - cylA0);
-        const float xP2 = xP1 + (cylA1 - cylA0) + gap;
-        dl->AddLine(xf.P(xP1, crankY), xf.P(xP2, crankY), col(200, 200, 210), xf.L(0.06f));
-        drawCylinder(dl, xf, s, 0, hp0, hp1, crankY, 0.26f, xP2, pMax, 1.0f);
-        // receiver: HP exhaust -> LP chest
-        const ImVec2 rec[] = {{(hp0 + hp1) * 0.5f, crankY - 0.36f}, {(hp0 + hp1) * 0.5f, crankY - 0.6f},
-                              {cylA1 + 0.2f, crankY - 0.6f}, {cylA1 + 0.2f, crankY + 0.75f}, {cylA1 - 0.1f, crankY + 0.75f}};
-        drawPipe(dl, xf, rec, 5, pressureColor(s.pReceiver, pMax), 0.12f, 0.0f);
-        if (showLabels) {
-            label(dl, xf.P(hp0, crankY + 1.05f), "HP");
-            label(dl, xf.P(cylA0, crankY + 1.15f), "LP");
-            label(dl, xf.P(cylA1 + 0.25f, crankY - 0.75f), "receiver");
-        }
-        lastCylEnd = hp1;
-    }
-    // steam main down to the (HP) chest
+    section(dl, xf, 21.9f, groundY, 25.0f, 0.3f, kConcrete, thin, 6.0f);
     {
-        const float chestX = compound ? lastCylEnd - 0.5f : (cylA0 + cylA1) * 0.5f;
-        const float chestTop = crankY + (compound ? 0.26f : rNear) + 0.41f;
-        const ImVec2 m[] = {{11.8f, 4.4f}, {chestX, 4.4f}, {chestX, chestTop}};
-        drawPipe(dl, xf, m, 3, mainCol, 0.14f, flowAmt);
-        dl->AddCircleFilled(xf.P(11.8f, 4.4f), xf.L(0.18f), s.overspeedTrip ? col(220, 40, 40) : col(150, 120, 60));
-    }
-    // motion work
-    dl->AddLine(xf.P(xCross, crankY), xf.P(xP1, crankY), col(200, 200, 210), xf.L(0.07f));
-    rectM(dl, xf.P(xCross - 0.15f, crankY - 0.12f), xf.P(xCross + 0.15f, crankY + 0.12f), col(170, 170, 180));
-    dl->AddLine(xf.P(crankX + Lrod - rc - 0.2f, crankY + 0.18f), xf.P(cylA0 - 0.1f, crankY + 0.18f), col(110, 110, 120), 2.0f);
-    dl->AddLine(xf.P(crankX + Lrod - rc - 0.2f, crankY - 0.18f), xf.P(cylA0 - 0.1f, crankY - 0.18f), col(110, 110, 120), 2.0f);
-    const ImVec2 pin = xf.P(crankX + rc * std::cos(a), crankY + rc * std::sin(a));
-    dl->AddLine(xf.P(crankX, crankY), pin, col(150, 150, 160), xf.L(0.18f));
-    dl->AddLine(pin, xf.P(xCross, crankY), col(205, 205, 215), xf.L(0.11f));
-    dl->AddCircleFilled(pin, xf.L(0.08f), col(230, 230, 235));
-
-    // ---- exhaust: up through the roof, or down into the condenser ----
-    const ImU32 exCol = pressureColor(s.pExhaust, 2.5e5);
-    const float exX = lastCylEnd + 0.35f;
-    if (!s.condensing) {
-        const ImVec2 e[] = {{(cylA0 + cylA1) * 0.5f, crankY - rNear - 0.05f}, {exX, crankY - rNear - 0.05f}, {exX, 8.0f}};
-        drawPipe(dl, xf, e, 3, exCol, 0.16f, 0.0f);
-        exhaustX_ = exX; exhaustTop_ = 8.0f;
-    } else {
-        exhaustX_ = exX; exhaustTop_ = -10.0f; // no plume
-        const ImVec2 e[] = {{(cylA0 + cylA1) * 0.5f, crankY - rNear - 0.05f}, {(cylA0 + cylA1) * 0.5f, -0.4f}};
-        drawPipe(dl, xf, e, 2, exCol, 0.18f, 0.0f);
-        // condenser shell + tubes + cooling water
-        rectM(dl, xf.P(16.9f, -0.4f), xf.P(20.4f, -1.9f), pressureColor(s.pCondenser, 2.5e5), col(40, 40, 46), 2.0f, xf.L(0.2f));
-        for (int i = 0; i < 5; ++i) {
-            const float ty = -0.65f - i * 0.25f;
-            dl->AddLine(xf.P(17.0f, ty), xf.P(20.3f, ty), col(80, 160, 230, 200), xf.L(0.04f));
+        const float gI = static_cast<float>(std::min(1.5, s.genCurrentPu));
+        box(dl, xf, 22.6f, 0.3f, 24.7f, 2.2f, IM_COL32(178, 182, 186, 255), lw, kInk, xf.L(0.25f));
+        // stator section lines, warming with load current
+        for (int i = 0; i < 6; ++i) {
+            const float x = 22.85f + i * 0.33f;
+            dl->AddLine(xf.P(x, 0.45f), xf.P(x, 2.05f), lerpColor(kInkSoft, kCopper, gI * 0.7f), 2.0f);
         }
-        const float cw = static_cast<float>(s.controls.coolingWater);
-        const ImVec2 cin[] = {{20.4f, -0.8f}, {21.4f, -0.8f}, {21.4f, 0.4f}};
-        drawPipe(dl, xf, cin, 3, col(60, 130, 220), 0.1f, cw);
-        const float warm = static_cast<float>(std::clamp((s.coolingOutT - 288.0) / 20.0, 0.0, 1.0));
-        const ImVec2 cout[] = {{20.4f, -1.6f}, {21.2f, -1.6f}, {21.2f, -2.2f}};
-        drawPipe(dl, xf, cout, 3, ui::lerpColor(col(60, 130, 220), col(230, 120, 60), warm), 0.1f, cw);
-        // air pump driven off the crank
-        const float pumpY = -1.2f + 0.2f * std::sin(static_cast<float>(s.crank));
-        rectM(dl, xf.P(16.8f, -0.6f), xf.P(16.3f, -2.0f), col(70, 70, 80), col(40, 40, 46), 1.5f);
-        rectM(dl, xf.P(16.75f, pumpY + 0.08f), xf.P(16.35f, pumpY - 0.08f), col(170, 170, 180));
-        // condensate back to the feed heater along the floor
-        const ImVec2 back[] = {{17.0f, -1.9f}, {17.0f, -2.2f}, {-0.75f, -2.2f}, {-0.75f, 0.1f}};
-        drawPipe(dl, xf, back, 4, col(90, 140, 210), 0.06f, static_cast<float>(s.condensate));
-        if (showLabels) {
-            char b[64];
-            std::snprintf(b, sizeof b, "Condenser %.2f bar", s.pCondenser / 1e5);
-            label(dl, xf.P(17.1f, -0.45f), b);
-        }
+        dl->AddLine(xf.P(22.0f, pulY), xf.P(24.95f, pulY), kInk, xf.L(0.06f) + 2.0f);   // shaft
+        wheel(dl, xf, pulX, pulY, pulR, static_cast<float>(-s.genAngle), 5, 0.08f, thin);
+        wheel(dl, xf, 24.95f, pulY, 0.22f, static_cast<float>(-s.genAngle), 6, 0.05f, thin); // exciter
+        callouts_.push_back({10, 23.6f, 2.2f, 23.6f, 3.4f});
     }
-
-    // ---- Watt governor ----
-    govSpin_ += static_cast<float>(s.omega * cfg.mech.governorRatio) * ImGui::GetIO().DeltaTime;
-    const float gx = 15.6f, gTop = 3.3f, armL = 0.6f;
-    const float phi = static_cast<float>(s.governorPhi);
-    dl->AddLine(xf.P(gx, 0.85f), xf.P(gx, gTop + 0.2f), col(160, 140, 90), xf.L(0.05f));
-    for (int side = -1; side <= 1; side += 2) {
-        const float cs = std::cos(govSpin_) * static_cast<float>(side);
-        const ImVec2 ball = xf.P(gx + armL * std::sin(phi) * cs, gTop - armL * std::cos(phi));
-        dl->AddLine(xf.P(gx, gTop), ball, col(180, 160, 100), 2.0f);
-        dl->AddCircleFilled(ball, xf.L(0.11f), col(200, 170, 80));
-    }
-    dl->AddLine(xf.P(gx, gTop - 1.2f * armL * std::cos(phi)), xf.P(11.8f, 4.2f), col(120, 100, 70), 1.0f);
-
-    // ---- alternator ----
-    const float gI = static_cast<float>(std::min(1.5, s.genCurrentPu));
-    rectM(dl, xf.P(22.0f, 0.15f), xf.P(24.6f, 1.85f), col(60, 75, 95), col(30, 35, 45), 2.0f, xf.L(0.35f));
-    for (int i = 0; i < 7; ++i) {
-        const float x = 22.4f + i * 0.3f;
-        dl->AddLine(xf.P(x, 0.35f), xf.P(x, 1.65f), ui::lerpColor(col(90, 105, 125), col(230, 140, 60), gI * 0.6f), 2.0f);
-    }
-    drawWheel(dl, xf, pulX, pulY, pulR, static_cast<float>(-s.genAngle), 4, col(150, 150, 160));
-    drawWheel(dl, xf, 24.85f, 1.0f, 0.25f, static_cast<float>(-s.genAngle), 6, col(120, 120, 130)); // fan / exciter
-    // cable to the switchboard
-    dl->AddLine(xf.P(24.0f, 1.85f), xf.P(24.0f, 2.6f), col(30, 30, 30), 2.5f);
-    dl->AddLine(xf.P(24.0f, 2.6f), xf.P(25.1f, 2.6f), col(30, 30, 30), 2.5f);
-
-    // ---- switchboard ----
-    rectM(dl, xf.P(25.1f, 0.0f), xf.P(27.0f, 3.6f), col(225, 222, 210), col(90, 85, 75), 2.0f);
-    const float mr = xf.L(0.32f);
-    drawMeter(dl, xf.P(25.6f, 3.05f), mr, static_cast<float>(s.genVoltage / 500.0), "V", col(245, 240, 225));
-    drawMeter(dl, xf.P(26.45f, 3.05f), mr, static_cast<float>(s.genPower / (cfg.alternator.ratedKVA * 1e3)), "kW", col(245, 240, 225));
+    // cable to the board
+    dl->AddLine(xf.P(24.2f, 2.2f), xf.P(24.2f, 2.9f), kInk, 2.0f);
+    dl->AddLine(xf.P(24.2f, 2.9f), xf.P(25.6f, 2.9f), kInk, 2.0f);
     {
-        // vibrating-reed frequency meter: 47..53 Hz
-        const ImVec2 r0 = xf.P(25.25f, 2.45f), r1 = xf.P(26.85f, 2.05f);
-        dl->AddRectFilled(r0, r1, col(30, 30, 30));
-        for (int i = 0; i <= 12; ++i) {
-            const float fr = 47.0f + i * 0.5f;
-            const float d = static_cast<float>(s.genFreq) - fr;
-            const float amp = std::exp(-d * d / 0.08f) * (s.genFreq > 1.0 ? 1.0f : 0.0f);
-            const float x = r0.x + (r1.x - r0.x) * (i + 0.5f) / 13.0f;
-            const float h = (r1.y - r0.y) * (0.25f + 0.7f * amp * (0.6f + 0.4f * std::sin(time_ * 60.0f)));
-            dl->AddLine(ImVec2(x, r1.y), ImVec2(x, r1.y - h), i == 6 ? col(255, 220, 120) : col(230, 230, 230), 2.0f);
+        const float bx = 25.6f, bx2 = 27.4f, by2 = 3.9f;
+        box(dl, xf, bx, groundY, bx2, by2, IM_COL32(236, 233, 222, 255), lw);
+        box(dl, xf, bx - 0.05f, by2, bx2 + 0.05f, by2 + 0.12f, IM_COL32(150, 120, 80, 255), thin);
+        // three instruments: volts, kW, frequency
+        const float meters[3] = {static_cast<float>(s.genVoltage / 500.0),
+                                 static_cast<float>(s.genPower / (cfg.alternator.ratedKVA * 1e3 * 1.25)),
+                                 static_cast<float>((s.genFreq - 45.0) / 10.0)};
+        const char* names[3] = {"V", "kW", "Hz"};
+        for (int i = 0; i < 3; ++i) {
+            const ImVec2 c = xf.P(bx + 0.32f + i * 0.58f, 3.35f);
+            const float r = xf.L(0.24f);
+            dl->AddCircleFilled(c, r, IM_COL32(250, 248, 240, 255), 20);
+            dl->AddCircle(c, r, kInk, 20, thin);
+            const float a = kPiF * (1.25f - 1.5f * std::clamp(meters[i], 0.0f, 1.0f));
+            dl->AddLine(c, ImVec2(c.x + std::cos(a) * r * 0.85f, c.y - std::sin(a) * r * 0.85f), IM_COL32(180, 40, 30, 255), 1.4f);
+            const float fs = std::max(8.0f, r * 0.7f);
+            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, names[i]);
+            text(dl, ImVec2(c.x - ts.x * 0.5f, c.y + r * 0.15f), names[i], kInk, fs);
         }
+        // breaker handle and indicator lamps
+        const ImVec2 bk = xf.P(bx + 0.45f, 2.1f);
+        box(dl, xf, bx + 0.25f, 1.7f, bx + 0.65f, 2.5f, IM_COL32(60, 58, 55, 255), thin);
+        dl->AddLine(bk, ImVec2(bk.x, bk.y + (s.breakerClosed ? -1.0f : 1.0f) * xf.L(0.45f)), IM_COL32(170, 40, 30, 255), xf.L(0.07f));
+        auto lamp = [&](float x, float y, bool on, ImU32 c) {
+            dl->AddCircleFilled(xf.P(x, y), xf.L(0.12f), on ? c : IM_COL32(120, 115, 105, 255), 12);
+            dl->AddCircle(xf.P(x, y), xf.L(0.12f), kInk, 12, 1.0f);
+        };
+        lamp(bx + 1.2f, 2.35f, s.breakerClosed, IM_COL32(70, 200, 90, 255));
+        lamp(bx + 1.2f, 1.95f, s.tripReason > 1 && s.tripReason != 6, IM_COL32(220, 60, 40, 255));
+        lamp(bx + 1.2f, 1.55f, s.motorStarting, IM_COL32(240, 170, 50, 255));
+        callouts_.push_back({11, bx2 - 0.3f, by2, bx2 - 0.3f, 4.5f});
     }
-    // breaker lever + lamp
-    const ImVec2 bk = xf.P(25.6f, 1.5f);
-    dl->AddRectFilled(ImVec2(bk.x - xf.L(0.2f), bk.y - xf.L(0.35f)), ImVec2(bk.x + xf.L(0.2f), bk.y + xf.L(0.35f)), col(50, 50, 55));
-    dl->AddLine(bk, ImVec2(bk.x, bk.y + (s.breakerClosed ? -1.0f : 1.0f) * xf.L(0.45f)), col(200, 30, 30), xf.L(0.07f));
-    dl->AddCircleFilled(xf.P(26.4f, 1.6f), xf.L(0.13f), s.breakerClosed ? col(60, 220, 80) : (s.tripReason > 1 ? col(240, 60, 40) : col(70, 70, 70)));
-    // load: motor + heater indicators
-    dl->AddCircleFilled(xf.P(26.4f, 0.9f), xf.L(0.13f), s.motorStarting ? col(255, 170, 40) : (s.controls.motor && s.breakerClosed ? col(90, 200, 255) : col(70, 70, 70)));
-    dl->AddCircleFilled(xf.P(25.6f, 0.6f), xf.L(0.13f), s.controls.heater && s.breakerClosed ? col(255, 90, 40) : col(70, 70, 70));
 
-    // ---- lamps of the lighting load along the engine-house roof ----
-    const float v2 = s.breakerClosed && s.controls.lamps ? static_cast<float>(s.genVoltPu * s.genVoltPu) : 0.0f;
-    for (int i = 0; i < 8; ++i) {
-        const ImVec2 c = xf.P(11.8f + i * 1.15f, 5.7f);
-        dl->AddLine(ImVec2(c.x, c.y - xf.L(0.4f)), c, col(40, 40, 40), 1.0f);
+    // ===== lighting load: lamps hung from the tie beam =======================
+    {
+        const float v2 = s.breakerClosed && s.controls.lamps ? static_cast<float>(s.genVoltPu * s.genVoltPu) : 0.0f;
         const float b = std::clamp(v2, 0.0f, 1.3f);
-        if (b > 0.02f) {
-            const ImVec4 lc = blackbody(1200.0 + 1700.0 * std::min(1.0f, b));
-            dl->AddCircleFilled(c, xf.L(0.55f) * b, fromVec(lc, 0.18f * b), 20);
-            dl->AddCircleFilled(c, xf.L(0.12f), fromVec(lc, std::min(1.0f, 0.4f + 0.6f * b)), 12);
-        } else {
-            dl->AddCircleFilled(c, xf.L(0.12f), col(90, 90, 80), 12);
+        for (int i = 0; i < 7; ++i) {
+            const float x = wallL + 0.9f + i * (wallR - wallL - 1.8f) / 6.0f;
+            const ImVec2 c = xf.P(x, eaves - 0.75f);
+            dl->AddLine(xf.P(x, eaves), ImVec2(c.x, c.y - xf.L(0.12f)), kInk, 1.0f);
+            if (b > 0.02f) {
+                const ImVec4 lc = blackbody(1300.0 + 1600.0 * std::min(1.0f, b));
+                dl->AddCircleFilled(c, xf.L(0.6f) * b, fromVec(lc, 0.16f * b), 24);
+                dl->AddCircleFilled(c, xf.L(0.11f), fromVec(lc, std::min(1.0f, 0.45f + 0.55f * b)), 12);
+            } else {
+                dl->AddCircleFilled(c, xf.L(0.11f), kPaperDark, 12);
+            }
+            dl->AddCircle(c, xf.L(0.11f), kInk, 12, 1.0f);
         }
+        callouts_.push_back({12, wallL + 0.9f, eaves - 0.86f, wallL + 0.6f, eaves - 1.5f});
     }
 
-    if (showLabels) {
-        char b[96];
-        std::snprintf(b, sizeof b, "Steam %.1f bar", (s.pBoiler - kPatm) / 1e5);
-        label(dl, xf.P(2.0f, bcY + bR - 0.1f), b);
-        label(dl, xf.P(5.8f, std::min(waterY, bcY + 0.4f) - 0.12f), "Water");
-        label(dl, xf.P(fireX0_ + 0.1f, crownY + 0.35f), "Furnace", col(255, 220, 180));
-        if (cfg.firebox.superheater.enabled) {
-            std::snprintf(b, sizeof b, "Superheater +%.0f K", s.superheat);
-            label(dl, xf.P(7.3f, 1.75f), b, col(255, 210, 170));
-        }
-        std::snprintf(b, sizeof b, "%.0f rpm", s.rpm);
-        label(dl, xf.P(12.0f, 4.75f), b);
-        label(dl, xf.P(gx + 0.3f, gTop + 0.25f), "Governor");
-        label(dl, xf.P(11.2f, 4.85f), s.overspeedTrip ? "STOP VALVE TRIPPED" : "Stop valve", s.overspeedTrip ? col(255, 80, 60) : col(255, 255, 255, 210));
-        std::snprintf(b, sizeof b, "Alternator %.0f kW", s.genPower / 1e3);
-        label(dl, xf.P(21.9f, 2.3f), b);
-        std::snprintf(b, sizeof b, "%.1f Hz  %.0f V", s.genFreq, s.genVoltage);
-        label(dl, xf.P(25.1f, 3.75f), b);
-        if (!s.condensing) label(dl, xf.P(exX + 0.15f, 7.8f), "Exhaust");
-    }
+    // callouts for the boiler house
+    callouts_.push_back({1, 4.0f, bcY + bR, 4.0f, 3.9f});
+    callouts_.push_back({2, 1.6f, flueY, 1.6f, -1.0f});
 }
 
 // ---------------------------------------------------------------------------
-void EngineView::drawCylinderInset(ImDrawList* dl, ImVec2 p0, ImVec2 size, const Snapshot& s, const EngineConfig& cfg, int cyl) {
+void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg) {
+    // key / legend box in the upper-left corner of the sheet
+    const ImVec2 k0 = xf.P(-1.9f, 10.9f);
+    const float fs = std::clamp(xf.s * 0.42f, 10.0f, ImGui::GetFontSize());
+    const float lh = fs * 1.25f;
+    char rows[13][96];
+    int n = 0;
+    auto add = [&](const char* fmt, auto... args) { std::snprintf(rows[n], sizeof rows[n], fmt, args...); ++n; };
+    add(" 1  Lancashire boiler   %.1f bar, %.0f C", (s.pBoiler - kPatm) / 1e5, s.tBoiler - 273.15);
+    add(" 2  Furnace             %.0f C, %.0f kg/h coal", s.gasTemp - 273.15, s.burnRate * 3600.0);
+    if (cfg.firebox.superheater.enabled) add(" 3  Superheater         +%.0f K -> %.0f C", s.superheat, s.steamTemp - 273.15);
+    add(" 4  Stop valve/governor %.0f %% open", s.effectiveRegulator * 100.0);
+    if (s.layout == Layout::TandemCompound) {
+        add(" 5  LP cylinder         cut-off %.0f %%", s.cutoffLP * 100.0);
+        add(" 6  HP cylinder         cut-off %.0f %%", s.cutoff * 100.0);
+    } else {
+        add(" 5  %s  cut-off %.0f %%", s.layout == Layout::Twin ? "Twin cylinders  " : "Cylinder        ", s.cutoff * 100.0);
+    }
+    add(" 7  Flywheel            %.1f rpm", s.rpm);
+    if (s.condensing) add(" 8  Condenser           %.2f bar abs", s.pCondenser / 1e5);
+    else add(" 8  Exhaust to air      %.2f bar abs", s.pExhaust / 1e5);
+    if (cfg.feedHeater.enabled) add(" 9  Feed heater         feed %.0f C", s.feedTemp - 273.15);
+    add("10  Alternator          %.0f kW, %.0f A", s.genPower / 1e3, s.genCurrent);
+    add("11  Switchboard         %.2f Hz, %.0f V", s.genFreq, s.genVoltage);
+    add("12  Lamps               %s", s.breakerClosed && s.controls.lamps ? "lit" : "off");
+
+    float w = 0;
+    for (int i = 0; i < n; ++i) w = std::max(w, ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, rows[i]).x);
+    const ImVec2 b0 = k0, b1(k0.x + w + 16, k0.y + lh * (n + 1) + 10);
+    dl->AddRectFilled(b0, b1, IM_COL32(244, 238, 222, 245));
+    dl->AddRect(b0, b1, kInk, 0, 0, lw_);
+    text(dl, ImVec2(b0.x + 8, b0.y + 5), "KEY", kInk, fs);
+    dl->AddLine(ImVec2(b0.x, b0.y + lh + 6), ImVec2(b1.x, b0.y + lh + 6), kInk, 1.0f);
+    for (int i = 0; i < n; ++i) text(dl, ImVec2(b0.x + 8, b0.y + lh * (i + 1) + 9), rows[i], kInk, fs);
+}
+
+void EngineView::drawTitleBlock(ImDrawList* dl, const Xf& xf, const Snapshot& s, const EngineConfig& cfg) {
+    const ImVec2 a = xf.P(21.9f, -1.0f), b = xf.P(27.6f, -3.05f);
+    const ImVec2 lo = mn(a, b), hi = mx(a, b);
+    dl->AddRectFilled(lo, hi, IM_COL32(244, 238, 222, 255));
+    dl->AddRect(lo, hi, kInk, 0, 0, lw_);
+    const float h = (hi.y - lo.y) / 3.0f;
+    const float fs = std::clamp(std::min(h * 0.62f, (hi.x - lo.x) / 24.0f), 8.0f, ImGui::GetFontSize());
+    dl->AddLine(ImVec2(lo.x, lo.y + h), ImVec2(hi.x, lo.y + h), kInk, 1.0f);
+    dl->AddLine(ImVec2(lo.x, lo.y + 2 * h), ImVec2(hi.x, lo.y + 2 * h), kInk, 1.0f);
+    text(dl, ImVec2(lo.x + 6, lo.y + (h - fs) * 0.5f), "POWER HOUSE - SECTION", kInk, fs);
+    text(dl, ImVec2(lo.x + 6, lo.y + h + (h - fs) * 0.5f), layoutName(cfg.layout), kInk, fs);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "t = %.0f s    %.2f kWh", s.time, s.energyKWh);
+    text(dl, ImVec2(lo.x + 6, lo.y + 2 * h + (h - fs) * 0.5f), buf, kInkSoft, fs);
+}
+
+// ---------------------------------------------------------------------------
+void EngineView::drawCylinderDetail(ImDrawList* dl, ImVec2 p0, ImVec2 size, const Snapshot& s, const EngineConfig& cfg, int cyl) {
     const CylinderSnap& c = s.cyl[cyl];
     const double pMax = s.safetySetAbs * 1.05;
     const bool lp = s.layout == Layout::TandemCompound && cyl == 1;
     const CylinderConfig& cc = lp ? cfg.lp : cfg.hp;
     const ValveGearConfig& vg = cc.valve;
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, col(15, 18, 24, 225), 6.0f);
-    dl->AddRect(p0, p1, col(255, 255, 255, 60), 6.0f);
+    dl->AddRectFilled(p0, p1, IM_COL32(244, 238, 222, 250));
+    dl->AddRect(p0, p1, kInk, 0, 0, lw_);
+    const float fs = std::clamp(std::min(size.y * 0.11f, size.x / 26.0f), 8.0f, ImGui::GetFontSize());
 
-    const float m = 10.0f;
-    const float cx0 = p0.x + m + 26.0f, cx1 = p1.x - m - 6.0f;
-    const float cyT = p0.y + size.y * 0.55f, cyB = p1.y - 12.0f;
-    const float stroke = static_cast<float>(cc.stroke);
-    const float pist = 10.0f;
+    const char* letter = cyl == 0 ? "A" : "B";
+    const char* name = s.layout == Layout::TandemCompound ? (cyl == 0 ? "HP CYLINDER" : "LP CYLINDER")
+                                                          : (cyl == 0 ? "CYLINDER 1" : "CYLINDER 2");
+    char title[96];
+    std::snprintf(title, sizeof title, "DETAIL %s - %s", letter, name);
+    text(dl, ImVec2(p0.x + 6, p0.y + 4), title, kInk, fs);
+    char vals[96];
+    std::snprintf(vals, sizeof vals, "crank %.2f | head %.2f bar g", (c.pCrank - kPatm) / 1e5, (c.pHead - kPatm) / 1e5);
+    text(dl, ImVec2(p0.x + 6, p1.y - fs - 4), vals, kInkSoft, fs);
+
+    // local layout (pixels)
+    const float m = 12.0f;
+    const float cx0 = p0.x + m + 18.0f, cx1 = p1.x - m;
+    const float top = p0.y + fs + 10.0f, bot = p1.y - fs - 10.0f;
+    const float cylT = top + (bot - top) * 0.45f, cylB = bot;
+    const float wall = 4.0f;
+    const float pist = 9.0f;
     const float inner = (cx1 - cx0) - pist;
-    const float xp = cx1 - pist * 0.5f - static_cast<float>(c.piston / stroke) * inner * 0.9f - inner * 0.05f;
-    dl->AddRectFilled(ImVec2(cx0, cyT), ImVec2(xp - pist * 0.5f, cyB), pressureColor(c.pCrank, pMax));
-    dl->AddRectFilled(ImVec2(xp + pist * 0.5f, cyT), ImVec2(cx1, cyB), pressureColor(c.pHead, pMax));
-    dl->AddRectFilled(ImVec2(xp - pist * 0.5f, cyT), ImVec2(xp + pist * 0.5f, cyB), col(160, 160, 170));
-    dl->AddLine(ImVec2(p0.x + m, (cyT + cyB) * 0.5f), ImVec2(xp, (cyT + cyB) * 0.5f), col(200, 200, 210), 3.0f);
-    dl->AddRect(ImVec2(cx0, cyT), ImVec2(cx1, cyB), col(200, 200, 200, 120), 0, 0, 2.0f);
+    const float xp = cx1 - pist * 0.5f - static_cast<float>(c.piston / cc.stroke) * inner * 0.9f - inner * 0.05f;
+    // casing
+    dl->AddRectFilled(ImVec2(cx0 - wall, cylT - wall), ImVec2(cx1 + wall, cylB + wall), kMetal);
+    hatch(dl, ImVec2(cx0 - wall, cylT - wall), ImVec2(cx1 + wall, cylB + wall), 3.0f, kHatch);
+    dl->AddRectFilled(ImVec2(cx0, cylT), ImVec2(xp - pist * 0.5f, cylB), fluid(c.pCrank, pMax));
+    dl->AddRectFilled(ImVec2(xp + pist * 0.5f, cylT), ImVec2(cx1, cylB), fluid(c.pHead, pMax));
+    dl->AddRectFilled(ImVec2(xp - pist * 0.5f, cylT), ImVec2(xp + pist * 0.5f, cylB), kMetal);
+    hatch(dl, ImVec2(xp - pist * 0.5f, cylT), ImVec2(xp + pist * 0.5f, cylB), 3.0f, kHatch);
+    dl->AddRect(ImVec2(cx0 - wall, cylT - wall), ImVec2(cx1 + wall, cylB + wall), kInk, 0, 0, lw_);
+    dl->AddRect(ImVec2(cx0, cylT), ImVec2(cx1, cylB), kInk, 0, 0, 1.0f);
+    dl->AddLine(ImVec2(p0.x + 6, (cylT + cylB) * 0.5f), ImVec2(xp, (cylT + cylB) * 0.5f), kInk, 3.0f);
 
-    const float k = std::min(420.0f, (cx1 - cx0) * 0.55f / static_cast<float>(2.0 * (vg.portWidth + vg.steamLap) + 0.05));
+    // valve face with ports and the D slide valve (to scale)
+    const float k = std::min(400.0f, (cx1 - cx0) * 0.55f / static_cast<float>(2.0 * (vg.portWidth + vg.steamLap) + 0.05));
     const float cxm = (cx0 + cx1) * 0.5f;
     const float e = 0.022f * k, b = 0.010f * k, pw = static_cast<float>(vg.portWidth) * k, lap = static_cast<float>(vg.steamLap) * k;
-    const float face = cyT - 16.0f;
-    const float chestTop = p0.y + 18.0f;
+    const float face = cylT - wall;
+    const float chestTop = top;
     const double pSrc = lp ? s.pReceiver : s.pChest;
-    dl->AddRectFilled(ImVec2(cxm - e / 2 - b - pw - lap - 34, chestTop), ImVec2(cxm + e / 2 + b + pw + lap + 34, face), pressureColor(pSrc, pMax));
-    const ImU32 portC = pressureColor(c.pCrank, pMax), portH = pressureColor(c.pHead, pMax);
-    dl->AddRectFilled(ImVec2(cxm - e / 2 - b - pw, face), ImVec2(cxm - e / 2 - b, face + 6), portC);
-    dl->AddLine(ImVec2(cxm - e / 2 - b - pw * 0.5f, face + 6), ImVec2(cx0 + 4, cyT + 2), portC, std::max(3.0f, pw * 0.6f));
-    dl->AddRectFilled(ImVec2(cxm + e / 2 + b, face), ImVec2(cxm + e / 2 + b + pw, face + 6), portH);
-    dl->AddLine(ImVec2(cxm + e / 2 + b + pw * 0.5f, face + 6), ImVec2(cx1 - 4, cyT + 2), portH, std::max(3.0f, pw * 0.6f));
+    const ImVec2 ch0(cxm - e / 2 - b - pw - lap - 30, chestTop), ch1(cxm + e / 2 + b + pw + lap + 30, face);
+    dl->AddRectFilled(ch0, ch1, fluid(pSrc, pMax));
+    dl->AddRect(ch0, ch1, kInk, 0, 0, 1.0f);
+    const ImU32 portC = fluid(c.pCrank, pMax), portH = fluid(c.pHead, pMax);
+    dl->AddRectFilled(ImVec2(cxm - e / 2 - b - pw, face), ImVec2(cxm - e / 2 - b, cylT), portC);
+    dl->AddRectFilled(ImVec2(cxm + e / 2 + b, face), ImVec2(cxm + e / 2 + b + pw, cylT), portH);
     const double pOut = (s.layout == Layout::TandemCompound && cyl == 0) ? s.pReceiver : s.pExhaust;
-    const ImU32 exC = pressureColor(pOut, 2.5e5);
-    dl->AddRectFilled(ImVec2(cxm - e / 2, face), ImVec2(cxm + e / 2, face + 14), exC);
-    dl->AddLine(ImVec2(cx0 - 2, face), ImVec2(cx1 + 2, face), col(220, 220, 220, 120), 1.0f);
+    const ImU32 exC = fluid(pOut, 2.5e5);
+    dl->AddRectFilled(ImVec2(cxm - e / 2, face), ImVec2(cxm + e / 2, cylT), exC);
     const float shift = -static_cast<float>(c.valve) * k;
     const float outer = e / 2 + b + pw + lap, cav = e / 2 + b + static_cast<float>(vg.exhaustLap) * k;
-    const ImVec2 v0(cxm - outer + shift, face - 20), v1(cxm + outer + shift, face);
-    dl->AddRectFilled(v0, v1, col(190, 150, 70), 3.0f);
-    dl->AddRectFilled(ImVec2(cxm - cav + shift, face - 10), ImVec2(cxm + cav + shift, face), exC);
-    dl->AddRect(v0, v1, col(90, 70, 30), 3.0f);
-
-    char buf[96];
-    const char* name = s.layout == Layout::TandemCompound ? (cyl == 0 ? "HP" : "LP") : (cyl == 0 ? "Cyl 1" : "Cyl 2");
-    std::snprintf(buf, sizeof buf, "%s  crank %.2f  head %.2f bar g  cond %.0f kg/h", name, (c.pCrank - kPatm) / 1e5,
-                  (c.pHead - kPatm) / 1e5, c.condensing * 3600.0);
-    dl->AddText(ImVec2(p0.x + 8, p0.y + 3), col(230, 230, 230), buf);
+    const ImVec2 v0(cxm - outer + shift, face - std::min(18.0f, (face - chestTop) * 0.8f)), v1(cxm + outer + shift, face);
+    dl->AddRectFilled(v0, v1, kBrass);
+    hatch(dl, v0, v1, 3.0f, kHatch);
+    dl->AddRectFilled(ImVec2(cxm - cav + shift, v0.y + (v1.y - v0.y) * 0.5f), ImVec2(cxm + cav + shift, face), exC);
+    dl->AddRect(v0, v1, kInk, 0, 0, 1.0f);
 }
 
 } // namespace steam
