@@ -671,7 +671,7 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
     }
 
     // ===== alternator (belt driven or direct-coupled) and switchboard ===========
-    const float pulX = 22.2f, pulY = 1.25f, pulR = 0.42f;
+    const float pulX = 22.2f, pulY = 1.55f, pulR = 0.42f;
     if (cfg.directCoupled()) {
         // alternator on the crankshaft: drawn displaced along a chain-dotted
         // centre line (drawing convention for "same shaft, shown elsewhere")
@@ -706,55 +706,121 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
             }
         }
     }
-    section(dl, xf, 21.9f, groundY, 25.0f, 0.3f, kConcrete, thin, 6.0f);
+    // ===== alternator: revolving-field machine, drawn in half section ========
+    // (upper half cut on the shaft centre line, lower half in elevation)
     {
+        const float sh = pulY;                 // shaft centre height
+        const float R = 1.05f;                 // stator frame radius
+        const float fx0 = 23.35f, fx1 = 25.45f; // frame ends
         const float gI = static_cast<float>(std::min(1.5, s.genCurrentPu));
-        box(dl, xf, 22.6f, 0.3f, 24.7f, 2.2f, IM_COL32(178, 182, 186, 255), lw, kInk, xf.L(0.25f));
-        // stator section lines, warming with load current
-        for (int i = 0; i < 6; ++i) {
-            const float x = 22.85f + i * 0.33f;
-            dl->AddLine(xf.P(x, 0.45f), xf.P(x, 2.05f), lerpColor(kInkSoft, kCopper, gI * 0.7f), 2.0f);
-        }
-        dl->AddLine(xf.P(22.0f, pulY), xf.P(24.95f, pulY), kInk, xf.L(0.06f) + 2.0f);   // shaft
-        wheel(dl, xf, pulX, pulY, pulR, static_cast<float>(-s.genAngle), 5, 0.08f, thin);
-        wheel(dl, xf, 24.95f, pulY, 0.22f, static_cast<float>(-s.genAngle), 6, 0.05f, thin); // exciter
-        callouts_.push_back({10, 23.6f, 2.2f, 23.6f, 3.4f});
-    }
-    // cable to the board
-    dl->AddLine(xf.P(24.2f, 2.2f), xf.P(24.2f, 2.9f), kInk, 2.0f);
-    dl->AddLine(xf.P(24.2f, 2.9f), xf.P(25.6f, 2.9f), kInk, 2.0f);
-    {
-        const float bx = 25.6f, bx2 = 27.4f, by2 = 3.9f;
-        box(dl, xf, bx, groundY, bx2, by2, IM_COL32(236, 233, 222, 255), lw);
-        box(dl, xf, bx - 0.05f, by2, bx2 + 0.05f, by2 + 0.12f, IM_COL32(150, 120, 80, 255), thin);
-        // three instruments: volts, kW, frequency
-        const float meters[3] = {static_cast<float>(s.genVoltage / 500.0),
-                                 static_cast<float>(s.genPower / (cfg.alternator.ratedKVA * 1e3 * 1.25)),
-                                 static_cast<float>((s.genFreq - 45.0) / 10.0)};
-        const char* names[3] = {"V", "kW", "Hz"};
-        for (int i = 0; i < 3; ++i) {
-            const ImVec2 c = xf.P(bx + 0.32f + i * 0.58f, 3.35f);
-            const float r = xf.L(0.24f);
-            dl->AddCircleFilled(c, r, IM_COL32(250, 248, 240, 255), 20);
-            dl->AddCircle(c, r, kInk, 20, thin);
-            const float a = kPiF * (1.25f - 1.5f * std::clamp(meters[i], 0.0f, 1.0f));
-            dl->AddLine(c, ImVec2(c.x + std::cos(a) * r * 0.85f, c.y - std::sin(a) * r * 0.85f), IM_COL32(180, 40, 30, 255), 1.4f);
-            const float fs = std::max(8.0f, r * 0.7f);
-            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, names[i]);
-            text(dl, ImVec2(c.x - ts.x * 0.5f, c.y + r * 0.15f), names[i], kInk, fs);
-        }
-        // breaker handle and indicator lamps
-        const ImVec2 bk = xf.P(bx + 0.45f, 2.1f);
-        box(dl, xf, bx + 0.25f, 1.7f, bx + 0.65f, 2.5f, IM_COL32(60, 58, 55, 255), thin);
-        dl->AddLine(bk, ImVec2(bk.x, bk.y + (s.breakerClosed ? -1.0f : 1.0f) * xf.L(0.45f)), IM_COL32(170, 40, 30, 255), xf.L(0.07f));
-        auto lamp = [&](float x, float y, bool on, ImU32 c) {
-            dl->AddCircleFilled(xf.P(x, y), xf.L(0.12f), on ? c : IM_COL32(120, 115, 105, 255), 12);
-            dl->AddCircle(xf.P(x, y), xf.L(0.12f), kInk, 12, 1.0f);
+        const ImU32 copper = lerpColor(kCopper, IM_COL32(235, 95, 45, 255), std::clamp((gI - 0.8f) / 0.7f, 0.0f, 1.0f));
+        const ImU32 frameCol = IM_COL32(164, 170, 172, 255);
+
+        section(dl, xf, 21.9f, groundY, 27.3f, 0.3f, kConcrete, thin, 6.0f);   // foundation block
+        box(dl, xf, 22.05f, 0.3f, 27.15f, 0.42f, kMetal, thin);                 // cast bedplate
+
+        // pedestal bearings
+        auto pedestal = [&](float x) {
+            const ImVec2 q[4] = {xf.P(x - 0.30f, 0.42f), xf.P(x + 0.30f, 0.42f), xf.P(x + 0.13f, sh - 0.14f),
+                                 xf.P(x - 0.13f, sh - 0.14f)};
+            dl->AddConvexPolyFilled(q, 4, kMetal);
+            dl->AddPolyline(q, 4, kInk, ImDrawFlags_Closed, thin);
+            box(dl, xf, x - 0.18f, sh - 0.16f, x + 0.18f, sh + 0.17f, kMetal, thin, kInk, xf.L(0.03f));
+            box(dl, xf, x - 0.05f, sh + 0.17f, x + 0.05f, sh + 0.27f, kBrass, thin);   // oil cup
         };
-        lamp(bx + 1.2f, 2.35f, s.breakerClosed, IM_COL32(70, 200, 90, 255));
-        lamp(bx + 1.2f, 1.95f, s.tripReason > 1 && s.tripReason != 6, IM_COL32(220, 60, 40, 255));
-        lamp(bx + 1.2f, 1.55f, s.motorStarting, IM_COL32(240, 170, 50, 255));
-        callouts_.push_back({11, bx2 - 0.3f, by2, bx2 - 0.3f, 4.5f});
+        pedestal(22.95f);
+        pedestal(26.0f);
+
+        // shaft (from the belt pulley through both bearings to the exciter)
+        dl->AddLine(xf.P(cfg.directCoupled() ? 22.4f : pulX, sh), xf.P(26.6f, sh), kInk, xf.L(0.10f) + 2.0f);
+        dl->AddLine(xf.P(cfg.directCoupled() ? 22.4f : pulX, sh), xf.P(26.6f, sh), kMetal, xf.L(0.10f));
+
+        // belt pulley (outboard of the bearing) or the coupling flange
+        if (cfg.directCoupled()) box(dl, xf, 22.40f, sh - 0.28f, 22.52f, sh + 0.28f, kMetal, thin);
+        else wheel(dl, xf, pulX, pulY, pulR, static_cast<float>(-s.genAngle), 5, 0.08f, thin);
+
+        // --- lower half: exterior of the cast frame, feet and ventilating openings
+        box(dl, xf, fx0, sh - R, fx1, sh, frameCol, lw, kInk, xf.L(0.10f));
+        box(dl, xf, fx0 + 0.05f, 0.42f, fx0 + 0.38f, sh - R + 0.12f, frameCol, thin);   // feet
+        box(dl, xf, fx1 - 0.38f, 0.42f, fx1 - 0.05f, sh - R + 0.12f, frameCol, thin);
+        for (int i = 0; i < 6; ++i) {
+            const float x = fx0 + 0.27f + i * 0.28f;
+            box(dl, xf, x, sh - R + 0.22f, x + 0.16f, sh - 0.18f, IM_COL32(70, 72, 74, 255), 1.0f, kInk, xf.L(0.05f));
+        }
+        // ribs
+        for (float x : {fx0 + 0.12f, fx1 - 0.12f})
+            dl->AddLine(xf.P(x, sh - R + 0.04f), xf.P(x, sh), kInkSoft, 1.0f);
+
+        // --- upper half in section
+        section(dl, xf, fx0, sh + R - 0.12f, fx1, sh + R, frameCol, thin, 4.0f);   // frame wall (cut)
+        section(dl, xf, fx0, sh + 0.06f, fx0 + 0.1f, sh + R - 0.12f, frameCol, thin, 4.0f); // end shields
+        section(dl, xf, fx1 - 0.1f, sh + 0.06f, fx1, sh + R - 0.12f, frameCol, thin, 4.0f);
+        // stator core: laminations
+        {
+            const float c0 = fx0 + 0.32f, c1 = fx1 - 0.32f, y0 = sh + 0.52f, y1 = sh + R - 0.12f;
+            box(dl, xf, c0, y0, c1, y1, IM_COL32(150, 150, 158, 255), thin);
+            for (float x = c0 + 0.04f; x < c1; x += 0.06f)
+                dl->AddLine(xf.P(x, y0), xf.P(x, y1), IM_COL32(43, 38, 32, 70), 1.0f);
+            // stator winding: end turns bulging out of the core, warming with current
+            box(dl, xf, fx0 + 0.13f, y0 - 0.02f, c0, y0 + 0.30f, copper, thin, kInk, xf.L(0.06f));
+            box(dl, xf, c1, y0 - 0.02f, fx1 - 0.13f, y0 + 0.30f, copper, thin, kInk, xf.L(0.06f));
+            dl->AddLine(xf.P(c0, y0 + 0.07f), xf.P(c1, y0 + 0.07f), copper, 2.0f);   // slot conductors
+        }
+        // rotor: spider and salient poles moving past (projection of the rotation)
+        {
+            const float r0 = fx0 + 0.36f, r1 = fx1 - 0.36f, rr = 0.44f;
+            box(dl, xf, r0 + 0.1f, sh, r1 - 0.1f, sh + 0.15f, kMetal, thin);   // hub / spider
+            const int np = std::clamp(2 * cfg.alternator.polePairs, 4, 24);
+            const float th = static_cast<float>(s.genAngle);
+            const float field = static_cast<float>(std::clamp(s.genField / 1.5, 0.0, 1.0));
+            for (int k = 0; k < np; ++k) {
+                const float a = th + k * (2.0f * kPiF) / np;
+                const float z = std::cos(a);                // towards the viewer
+                const float y = rr * std::sin(a);
+                if (z < 0.0f || y < 0.02f) continue;        // hidden, or in the lower (uncut) half
+                const float hh = 0.06f + 0.06f * z;
+                box(dl, xf, r0, sh + y - hh, r1, sh + y + hh,
+                    lerpColor(IM_COL32(120, 90, 60, 255), kCopper, 0.4f + 0.6f * field), 1.0f);
+            }
+        }
+        // shaft centre line
+        for (float x = fx0 - 0.25f; x < fx1 + 0.25f; x += 0.45f)
+            dl->AddLine(xf.P(x, sh), xf.P(std::min(x + 0.28f, fx1 + 0.25f), sh), kInkSoft, 1.0f);
+        // outline of the whole machine on top
+        dl->AddRect(xf.P(fx0, sh + R), xf.P(fx1, sh - R), kInk, xf.L(0.10f), 0, lw);
+
+        // slip rings + brushes, and the overhung exciter
+        for (int i = 0; i < 2; ++i) box(dl, xf, 25.58f + i * 0.09f, sh - 0.2f, 25.64f + i * 0.09f, sh + 0.2f, kBrass, 1.0f);
+        box(dl, xf, 25.56f, sh + 0.2f, 25.75f, sh + 0.34f, IM_COL32(70, 66, 60, 255), 1.0f);
+        box(dl, xf, 26.35f, sh - 0.45f, 27.05f, sh + 0.45f, frameCol, thin, kInk, xf.L(0.08f));
+        for (int i = 0; i < 5; ++i) {   // commutator bars sweeping round
+            const float a = static_cast<float>(-s.genAngle) * 1.0f + i * (2.0f * kPiF) / 5.0f;
+            const float y = 0.2f * std::sin(a);
+            if (std::cos(a) > 0.0f) dl->AddLine(xf.P(26.42f, sh + y), xf.P(26.58f, sh + y), kCopper, 2.0f);
+        }
+
+        // terminal box and the three-phase cables to the switchboard (off the sheet)
+        const float tbx = fx0 + 0.9f;
+        box(dl, xf, tbx, sh + R, tbx + 0.36f, sh + R + 0.26f, frameCol, thin);
+        const bool live = s.breakerClosed;
+        const ImU32 cc = live ? lerpColor(kInk, kCopper, 0.55f) : kInkSoft;
+        const float yTop = sh + R + 0.26f;
+        for (int i = 0; i < 3; ++i) {
+            const float x = tbx + 0.08f + i * 0.10f;
+            const float yr = yTop + 0.45f + i * 0.10f;
+            dl->AddLine(xf.P(x, yTop), xf.P(x, yr), cc, 1.6f);
+            dl->AddLine(xf.P(x, yr), xf.P(27.2f, yr), cc, 1.6f);
+        }
+        const float yMid = yTop + 0.55f;
+        const ImVec2 tip = xf.P(27.5f, yMid);
+        dl->AddTriangleFilled(tip, xf.P(27.2f, yMid + 0.14f), xf.P(27.2f, yMid - 0.14f), kInk);
+        const float fs = std::clamp(xf.s * 0.30f, 8.0f, ImGui::GetFontSize());
+        const char* lbl = live ? "TO SWITCHBOARD (LIVE)" : "TO SWITCHBOARD";
+        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, lbl);
+        const ImVec2 lp = xf.P(27.2f, yTop + 0.80f);
+        text(dl, ImVec2(lp.x - ts.x, lp.y - ts.y - 2.0f), lbl, kInkSoft, fs);
+
+        callouts_.push_back({10, fx0 + 0.45f, sh + R, fx0 + 0.15f, 3.6f});
     }
 
     // ===== lighting load: lamps hung from the tie beam =======================
@@ -774,7 +840,7 @@ void EngineView::drawPlant(ImDrawList* dl, const Xf& xf, const Snapshot& s, cons
             }
             dl->AddCircle(c, xf.L(0.11f), kInk, 12, 1.0f);
         }
-        callouts_.push_back({12, wallL + 0.9f, eaves - 0.86f, wallL + 0.6f, eaves - 1.5f});
+        callouts_.push_back({11, wallL + 0.9f, eaves - 0.86f, wallL + 0.6f, eaves - 1.5f});
     }
 
     // callouts for the boiler house
@@ -808,9 +874,8 @@ void EngineView::drawKey(ImDrawList* dl, const Xf& xf, const Snapshot& s, const 
     if (s.condensing) add(" 8  Condenser           %.2f bar abs", s.pCondenser / 1e5);
     else add(" 8  Exhaust to air      %.2f bar abs", s.pExhaust / 1e5);
     if (cfg.feedHeater.enabled) add(" 9  Feed heater         feed %.0f C", s.feedTemp - 273.15);
-    add("10  Alternator          %.0f kW, %.0f A", s.genPower / 1e3, s.genCurrent);
-    add("11  Switchboard         %.2f Hz, %.0f V", s.genFreq, s.genVoltage);
-    add("12  Lamps               %s", s.breakerClosed && s.controls.lamps ? "lit" : "off");
+    add("10  Alternator          %.0f kW, %.2f Hz, %.0f V", s.genPower / 1e3, s.genFreq, s.genVoltage);
+    add("11  Lamps               %s", s.breakerClosed && s.controls.lamps ? "lit" : "off");
 
     float w = 0;
     for (int i = 0; i < n; ++i) w = std::max(w, ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, rows[i]).x);
